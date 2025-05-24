@@ -11,6 +11,7 @@ class myAgent(Agent):
         self.rule = GameRule(2)
         self.TIME_LIMIT = 0.9
         self.heuristic_scores = {}
+        self.eval_cache = {}  # transposition table cache
 
     def _action_key(self, action):
         return (
@@ -20,15 +21,18 @@ class myAgent(Agent):
             action.get('coords')
         )
 
+    def _board_hash(self, state):
+        # Simple hash of board chips layout
+        return tuple(tuple(row) for row in state.board.chips)
+
     def SelectAction(self, actions, game_state):
         print(f"[Agent {self.id}] === New SelectAction ===")
         turn_start = time.time()
+        # Immediate win/sequence shortcuts
         for a in actions:
-            # Immediate center-win check
             if a.get('type') == 'place' and self.is_centre_win(game_state, a):
                 return a
-            # Check if have an action that can directly form a sequence
-            if a['type'] == 'place' and self.is_sequence_move(game_state, a):
+            if a.get('type') == 'place' and self.is_sequence_move(game_state, a):
                 return a
 
         # 1) Heuristic evaluation and caching
@@ -42,190 +46,120 @@ class myAgent(Agent):
             self.undo_action(game_state, a, self.id)
             key = self._action_key(a)
             self.heuristic_scores[key] = h_score
-            print(f"[Agent {self.id}]   Heuristic {a} -> {h_score:.2f}")
             if h_score > best_h_score:
                 best_h_score, best_h_action = h_score, a
         print(f"[Agent {self.id}] Heuristic best: {best_h_action} ({best_h_score:.2f})")
 
-        # 2) Check remaining time for minimax guard
+        # 2) Time guard for minimax
         elapsed = time.time() - turn_start
         remaining = self.TIME_LIMIT - elapsed
-        print(f"[Agent {self.id}] Time after heuristic: {remaining:.3f}s (elapsed {elapsed:.3f}s)")
         if remaining <= 0.1:
-            print(f"[Agent {self.id}] Not enough time for minimax, fallback heuristic: {best_h_action}")
             return best_h_action
 
-        # 3) Dynamic minimax depth based on remaining time
+        # 3) Dynamic depth
         depth = 1
         if remaining > 0.6 * self.TIME_LIMIT:
             depth = 3
         elif remaining > 0.3 * self.TIME_LIMIT:
             depth = 2
-        print(f"[Agent {self.id}] Running minimax with depth={depth}")
 
-        # 4) Minimax with alpha-beta and time check
+        # 4) Minimax
         self.start_time = turn_start
         action = self._timed_minimax(game_state, depth)
+        return action if action else best_h_action
 
-        # 5) Choose final action
-        if action:
-            print(f"[Agent {self.id}] Minimax selected: {action}")
-            return action
-        else:
-            print(f"[Agent {self.id}] Minimax timed out, fallback heuristic: {best_h_action}")
-            return best_h_action
-    
     def is_centre_win(self, game_state, action):
-        # Simulate placement to check control of all four center positions
         board = [row.copy() for row in game_state.board.chips]
         r, c = action.get('coords', (None, None))
         if r is None: return False
         board[r][c] = game_state.agents[self.id].colour
-        centers = [(4,4), (4,5), (5,4), (5,5)]
-        for x, y in centers:
-            if board[x][y] != game_state.agents[self.id].colour:
-                return False
-        return True
-    
+        centers = [(4,4),(4,5),(5,4),(5,5)]
+        return all(board[x][y] == game_state.agents[self.id].colour for x,y in centers)
+
     def is_sequence_move(self, game_state, action):
-        """
-        Use checkSeq to detect if placing at coords creates a new sequence immediately.
-        """
-        # Only 'place' actions can form a sequence
         if action.get('type') != 'place' or 'coords' not in action:
             return False
-        # Prepare board and player state
         board = game_state.board.chips
-        plr_state = game_state.agents[self.id]
-        # Instantiate rule engine and check for new sequence
+        plr = game_state.agents[self.id]
         rule = GameRule(2)
-        seq_info, _ = rule.checkSeq(board, plr_state, action['coords'])
-        return seq_info is not None and seq_info.get('num_seq', 0) > 0
-    
+        seq_info, _ = rule.checkSeq(board, plr, action['coords'])
+        return seq_info and seq_info.get('num_seq',0) > 0
+
     def ensure_opponent_hand(self, state, opponent_id):
         agent = state.agents[opponent_id]
         if not hasattr(agent, 'hand') or agent.hand is None:
-            full_deck = [r + s for r in '23456789tjqka' for s in 'dchs']
+            full_deck = [r+s for r in '23456789tjqka' for s in 'dchs']
             used = []
             for r in range(10):
                 for c in range(10):
                     v = state.board.chips[r][c]
-                    if v and v != 'jk': used.append(v)
+                    if v and v!='jk': used.append(v)
             used += state.deck.discards + state.board.draft
             remaining = [card for card in full_deck if card not in used]
-            if len(remaining) < 6:
-                remaining += state.board.draft
-            import random
-            agent.hand = random.sample(remaining, min(6, len(remaining)))
+            if len(remaining)<6: remaining += state.board.draft
+            agent.hand = random.sample(remaining, min(6,len(remaining)))
 
     def _timed_minimax(self, root_state, depth):
-        print(f"[Agent {self.id}] Enter _timed_minimax depth={depth}")
-        calls = {'max':0, 'min':0}
-
         def max_value(state, d, alpha, beta):
-            calls['max'] += 1
-            elapsed = time.time() - self.start_time
-            print(f"[Agent {self.id}] max_value#{calls['max']} d={d} a={alpha:.2f} b={beta:.2f} e={elapsed:.3f}")
-            if elapsed > self.TIME_LIMIT or d == 0 or self.rule.gameEnds():
-                val = self._eval_state(state)
-                print(f"[Agent {self.id}]   leaf/max val={val:.2f}")
-                return val
+            if time.time()-self.start_time > self.TIME_LIMIT or d==0 or self.rule.gameEnds():
+                return self._eval_state(state)
             v = float('-inf')
-            for a in self.rule.getLegalActions(state, self.id):
-                # break if time exhausted
-                if time.time() - self.start_time > self.TIME_LIMIT:
-                    val = self._eval_state(state)
-                    print(f"[Agent {self.id}]   max_value loop timeout, breaking")
-                    return val
-                self.apply_action(state, a, self.id)
-                v = max(v, min_value(state, d-1, alpha, beta))
-                self.undo_action(state, a, self.id)
-                alpha = max(alpha, v)
-                if beta <= alpha:
-                    print(f"[Agent {self.id}]   max prune v={v:.2f}")
-                    break
+            # move ordering by heuristic
+            children = self.rule.getLegalActions(state, self.id)
+            children.sort(key=lambda a: self.heuristic_scores.get(self._action_key(a),0), reverse=True)
+            for a in children:
+                if time.time()-self.start_time > self.TIME_LIMIT: break
+                self.apply_action(state,a,self.id)
+                v = max(v, min_value(state,d-1,alpha,beta))
+                self.undo_action(state,a,self.id)
+                alpha = max(alpha,v)
+                if beta<=alpha: break
             return v
-
         def min_value(state, d, alpha, beta):
-            calls['min'] += 1
-            elapsed = time.time() - self.start_time
-            print(f"[Agent {self.id}] min_value#{calls['min']} d={d} a={alpha:.2f} b={beta:.2f} e={elapsed:.3f}")
-            if elapsed > self.TIME_LIMIT or d == 0 or self.rule.gameEnds():
-                val = self._eval_state(state)
-                print(f"[Agent {self.id}]   leaf/min val={val:.2f}")
-                return val
+            if time.time()-self.start_time > self.TIME_LIMIT or d==0 or self.rule.gameEnds():
+                return self._eval_state(state)
             v = float('inf')
-            opp = 1 - self.id
-            self.ensure_opponent_hand(state, opp)
-            for a in self.rule.getLegalActions(state, opp):
-                # break if time exhausted
-                if time.time() - self.start_time > self.TIME_LIMIT:
-                    val = self._eval_state(state)
-                    print(f"[Agent {self.id}]   min_value loop timeout, breaking")
-                    return val
-                self.apply_action(state, a, opp)
-                v = min(v, max_value(state, d-1, alpha, beta))
-                self.undo_action(state, a, opp)
-                beta = min(beta, v)
-                if beta <= alpha:
-                    print(f"[Agent {self.id}]   min prune v={v:.2f}")
-                    break
+            opp = 1-self.id
+            self.ensure_opponent_hand(state,opp)
+            children = self.rule.getLegalActions(state,opp)
+            # order opponent moves too
+            children.sort(key=lambda a: self.heuristic_scores.get(self._action_key(a),0))
+            for a in children:
+                if time.time()-self.start_time > self.TIME_LIMIT: break
+                self.apply_action(state,a,opp)
+                v = min(v, max_value(state,d-1,alpha,beta))
+                self.undo_action(state,a,opp)
+                beta = min(beta,v)
+                if beta<=alpha: break
             return v
-
-        best_act = None
-        best_score = float('-inf')
-        legal = self.rule.getLegalActions(root_state, self.id)
-        print(f"[Agent {self.id}] root actions={len(legal)}")
-        for idx, a in enumerate(legal,1):
-            if time.time() - self.start_time > self.TIME_LIMIT:
-                print(f"[Agent {self.id}] timeout at root#{idx}")
-                break
-            print(f"[Agent {self.id}] root#{idx} {a}")
-            self.apply_action(root_state, a, self.id)
-            score = min_value(root_state, depth-1, float('-inf'), float('inf'))
-            self.undo_action(root_state, a, self.id)
-            print(f"[Agent {self.id}] eval {a} -> {score:.2f}")
-            if score > best_score:
+        best_act,best_score = None, float('-inf')
+        root_moves = self.rule.getLegalActions(root_state,self.id)
+        # order root moves by heuristic
+        root_moves.sort(key=lambda a: self.heuristic_scores.get(self._action_key(a),0), reverse=True)
+        for a in root_moves:
+            if time.time()-self.start_time > self.TIME_LIMIT: break
+            self.apply_action(root_state,a,self.id)
+            score = min_value(root_state,depth-1,float('-inf'),float('inf'))
+            self.undo_action(root_state,a,self.id)
+            if score>best_score:
                 best_score, best_act = score, a
-        print(f"[Agent {self.id}] exit minimax best={best_act} score={best_score:.2f}\n")
         return best_act
 
-
-    def _eval_state(self, state):
+    def _eval_state(self,state):
+        h = self._board_hash(state)
+        if h in self.eval_cache:
+            return self.eval_cache[h]
         board = state.board.chips
-        my = state.agents[self.id]
-        opp = state.agents[1-self.id]
-        # 1) Sequence difference
-        seq_score = (my.completed_seqs - opp.completed_seqs) * 1000
-        # 2) Best personal move potential
-        best_h = max(
-            self.heuristic_scores.get(self._action_key(a), self.evaluate_action(a, state))
-            for a in self.rule.getLegalActions(state, self.id)
-        )
-        # 3) Center control difference
+        my = state.agents[self.id]; opp=state.agents[1-self.id]
+        seq_score = (my.completed_seqs-opp.completed_seqs)*500  # lighter seq weight
+        best_h = max(self.heuristic_scores.get(self._action_key(a),self.evaluate_action(a,state))
+                     for a in self.rule.getLegalActions(state,self.id))
         centers = [(4,4),(4,5),(5,4),(5,5)]
         center_diff = sum(board[r][c]==my.colour for r,c in centers) - \
                       sum(board[r][c]==opp.colour for r,c in centers)
-        # 4) Opponent threat potential
-        opp_best_h = max(
-            self.heuristic_scores.get(self._action_key(a), self.evaluate_action(a, state))
-            for a in self.rule.getLegalActions(state, 1-self.id)
-        )
-        # 5) Fork threat difference
-        key_pts = centers + [(0,0),(0,9),(9,0),(9,9)]
-        my_forks  = sum(self.count_forks(r,c,board,my.colour) for r,c in key_pts)
-        opp_forks = sum(self.count_forks(r,c,board,opp.colour) for r,c in key_pts)
-        fork_diff = my_forks - opp_forks
- 
-        # Combined evaluation
-        total = (seq_score
-                 + best_h
-                 + 50 * center_diff
-                 - opp_best_h
-                 + 20 * fork_diff
-                 )
-        print(f"[Agent {self.id}] _eval_state seq={seq_score} h={best_h:.2f} center={center_diff} "
-              f"opp_h={opp_best_h:.2f} forks={fork_diff}  total={total:.2f}")
+        center_score = center_diff*1000                              # heavy center
+        total = seq_score + best_h + center_score
+        self.eval_cache[h] = total
         return total
 
     def evaluate_action(self, action, game_state):
