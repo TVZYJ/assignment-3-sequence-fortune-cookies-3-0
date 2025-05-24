@@ -2,9 +2,6 @@ from template import Agent
 from Sequence.sequence_model import SequenceGameRule
 import random
 import time
-import heapq
-
-
 class myAgent(Agent):
     def __init__(self, _id):
         super().__init__(_id)
@@ -13,38 +10,217 @@ class myAgent(Agent):
         self.max_time = 0.9
         self.branching_limit = 10  # maximum to expand 10 next actions 
 
-    def evaluate(self, state):
-        agent_state = state.agents[self.id]
-        score = agent_state.completed_seqs * 100
+    def heuristic(self, game_state, action):
+        start = time.time()
+        print(f"[heuristic] Start evaluating {action}")
+        
+        plr_state = game_state.agents[self.id]
+        board = game_state.board.chips
+        my_color = plr_state.colour
+        opp_color = plr_state.opp_colour
 
-        heart_coords = [(4, 4), (4, 5), (5, 4), (5, 5)]
-        my_color = agent_state.colour
-        board = state.board.chips
-        heart = [board[r][c] for r, c in heart_coords]
-        if all(chip == my_color or chip == agent_state.seq_colour for chip in heart):
-            score += 1000
+        if action["coords"] is not None:
+            r, c = action["coords"]
+        else:
+            r = c = -1
+        score = 0
+
+        if action["type"] == "place":
+            print(f"[heuristic] Type: PLACE {action}")
+            play_card = action.get("play_card")
+            is_double_j = play_card in ['jd', 'jc']
+            seq_info, _ = self.rule.checkSeq(board, plr_state, (r, c))
+            if seq_info is not None and seq_info['num_seq'] > 0:
+                return 99 if not is_double_j else 98
+
+            if (r, c) in heart_coords:
+                temp_board = [row[:] for row in board]
+                temp_board[r][c] = my_color
+                if all(temp_board[y][x] == my_color for y, x in heart_coords):
+                    return 999
+
+            my_neighbors = 0
+            for dr in [-1, 0, 1]:
+                for dc in [-1, 0, 1]:
+                    if dr == 0 and dc == 0:
+                        continue
+                    nr, nc = r + dr, c + dc
+                    if 0 <= nr < 10 and 0 <= nc < 10:
+                        if board[nr][nc] == my_color:
+                            my_neighbors += 1
+            score += my_neighbors * (2.5 if is_double_j else 2)
+
+            directions = [(-1, 0), (0, -1), (-1, -1), (-1, 1)]
+            for dr, dc in directions:
+                count = 1
+                for step in range(1, 5):
+                    nr, nc = r + step * dr, c + step * dc
+                    if 0 <= nr < 10 and 0 <= nc < 10 and board[nr][nc] == opp_color:
+                        count += 1
+                    else:
+                        break
+                for step in range(1, 5):
+                    nr, nc = r - step * dr, c - step * dc
+                    if 0 <= nr < 10 and 0 <= nc < 10 and board[nr][nc] == opp_color:
+                        count += 1
+                    else:
+                        break
+                if count >= 4:
+                    score += 40 if is_double_j else 30
+                elif count == 3:
+                    score += 15
+
+            if plr_state.completed_seqs >= 1:
+                existing_seq_coords = set()
+                for i in range(10):
+                    for j in range(10):
+                        if board[i][j] == plr_state.seq_colour:
+                            existing_seq_coords.add((i, j))
+                if (r, c) in existing_seq_coords:
+                    score += 10
+
+            for dr, dc in directions:
+                count = 1
+                for step in range(1, 5):
+                    nr, nc = r + step * dr, c + step * dc
+                    if 0 <= nr < 10 and 0 <= nc < 10 and board[nr][nc] in [my_color, EMPTY]:
+                        count += 1
+                    else:
+                        break
+                for step in range(1, 5):
+                    nr, nc = r - step * dr, c - step * dc
+                    if 0 <= nr < 10 and 0 <= nc < 10 and board[nr][nc] in [my_color, EMPTY]:
+                        count += 1
+                    else:
+                        break
+                if count >= 5:
+                    score += count * 1.5
+
+            dist_to_center = abs(r - 4.5) + abs(c - 4.5)
+            score += max(5 - dist_to_center, 0) * 0.5
+
+            corners = [(0, 0), (0, 9), (9, 0), (9, 9)]
+            min_dist_to_corner = min(abs(r - cr) + abs(c - cc) for cr, cc in corners)
+            score += max(5 - min_dist_to_corner, 0)
+
+        elif action["type"] == "remove":
+            print(f"[heuristic] Type: REMOVE {action}")
+            if (r, c) in heart_coords and board[r][c] == opp_color:
+                opp_heart = sum(1 for y, x in heart_coords if board[y][x] == opp_color)
+                if opp_heart == 3:
+                    score += 40
+                if opp_heart == 2:
+                    score += 15
+
+            my_neighbors = 0
+            opp_neighbors = 0
+            for dr in [-1, 0, 1]:
+                for dc in [-1, 0, 1]:
+                    if dr == 0 and dc == 0:
+                        continue
+                    nr, nc = r + dr, c + dc
+                    if 0 <= nr < 10 and 0 <= nc < 10:
+                        if board[nr][nc] == my_color:
+                            my_neighbors += 1
+                        elif board[nr][nc] == opp_color:
+                            opp_neighbors += 1
+            score += (4 - opp_neighbors) * 2
+            score += my_neighbors * 1.5
+
+            for dr, dc in [(-1, 0), (0, -1), (-1, -1), (-1, 1)]:
+                count = 1
+                for step in range(1, 5):
+                    nr, nc = r + step * dr, c + step * dc
+                    if 0 <= nr < 10 and 0 <= nc < 10 and board[nr][nc] == opp_color:
+                        count += 1
+                    else:
+                        break
+                for step in range(1, 5):
+                    nr, nc = r - step * dr, c - step * dc
+                    if 0 <= nr < 10 and 0 <= nc < 10 and board[nr][nc] == opp_color:
+                        count += 1
+                    else:
+                        break
+                if count >= 4:
+                    score += 40
+                elif count == 3:
+                    score += 15
+
+        elif action["type"] == "trade":
+            print(f"[heuristic] Type: TRADE {action}")
+            draft_card = action["draft_card"]
+            if draft_card is None:
+                return -99
+
+            hand_cards = plr_state.hand
+            for r, c in COORDS[draft_card]:
+                if board[r][c] == EMPTY:
+                    score += 1.5
+                    dist_to_center = abs(r - 4.5) + abs(c - 4.5)
+                    score += max(5 - dist_to_center, 0) * 0.5
+                    for jr, jc in [(0, 0), (0, 9), (9, 0), (9, 9)]:
+                        if abs(r - jr) <= 1 and abs(c - jc) <= 1:
+                            score += 1.5
+
+                    my_neighbors = 0
+                    for dr in [-1, 0, 1]:
+                        for dc in [-1, 0, 1]:
+                            if dr == 0 and dc == 0:
+                                continue
+                            nr, nc = r + dr, c + dc
+                            if 0 <= nr < 10 and 0 <= nc < 10:
+                                if board[nr][nc] == my_color:
+                                    my_neighbors += 1
+                    score += my_neighbors * 0.6
+
+                    for dr, dc in [(-1, 0), (0, -1), (-1, -1), (-1, 1)]:
+                        count = 1
+                        for step in range(1, 5):
+                            nr, nc = r + step * dr, c + step * dc
+                            if 0 <= nr < 10 and 0 <= nc < 10 and board[nr][nc] == opp_color:
+                                count += 1
+                            else:
+                                break
+                        for step in range(1, 5):
+                            nr, nc = r - step * dr, c - step * dc
+                            if 0 <= nr < 10 and 0 <= nc < 10 and board[nr][nc] == opp_color:
+                                count += 1
+                            else:
+                                break
+                        if count >= 4:
+                            score += 4
+
+            if draft_card in hand_cards:
+                score += 1.5
+
+        print(f"[heuristic] Finished {action}, took {time.time() - start:.4f} seconds")        
         return score
 
-    def SelectAction(self, actions, rootstate):
+    # def heuristic(self, game_state, action):
+    #     return random.randint(0, 10)
+
+    def SelectAction(self, actions, game_state):
+        print("[SelectAction] Start selecting")
+        K = 1
+        random.shuffle(actions)
+        limited_actions = actions[:K]  # take first K actions only
         start_time = time.time()
         scored = []
 
-        # use current statet to  score all the possible next actions 
-        for action in actions:
-            try:
-                simulated_state = self.rule.generateSuccessor(rootstate, action, self.id)
-                score = self.evaluate(simulated_state)
-                scored.append((-score, action))  # the bigger negative, the more priority
-            except Exception:
-                continue
-
+        # only considers first K actions
+        for (i, action) in enumerate(limited_actions):  
+            # timeout
             if time.time() - start_time > self.max_time:
+                print("[SelectAction] Timeout before evaluating action")
                 break
+            print(f"[SelectAction] Evaluating action {i}")
+            score = self.heuristic(game_state, action)
+            scored.append((score, action)) 
 
         if not scored:
             return random.choice(actions)
 
-        # use heapq to get the highest score action 
-        heapq.heapify(scored)
-        top_k = heapq.nsmallest(self.branching_limit, scored)
-        return top_k[0][1]
+        max_score = max(score for score, _ in scored)
+        best_actions = [action for score, action in scored if score == max_score]
+        
+        return random.choice(best_actions)
