@@ -220,7 +220,7 @@ class myAgent(Agent):
         # Combined evaluation
         total = (seq_score
                  + best_h
-                 + 500 * center_diff
+                 + 50 * center_diff
                  - opp_best_h
                  + 20 * fork_diff
                  )
