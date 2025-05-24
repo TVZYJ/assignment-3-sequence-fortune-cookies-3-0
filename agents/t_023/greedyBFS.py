@@ -1,77 +1,57 @@
-import time, random
+import heapq
+import time
+import random
 from copy import deepcopy
-from collections import deque
-from Sequence.sequence_model import SequenceGameRule
 
-THINKTIME = 0.9 # max thinking time
-NUM_PLAYERS = 2
-MAX_DEPTH = 2 # set the amx depth for BFS to search 
+THINKTIME = 0.9
+MAX_DEPTH = 2  # set the max depth for BFS to search
 
-class myAgent:
+# easy heuristic 
+def light_heuristic(state, agent_id):
+    board = state.board.chips
+    my_color = state.agents[agent_id].colour
+    score = 0
+    for r in range(10):
+        for c in range(10):
+            if board[r][c] == my_color:
+                score += 1
+                if 3 <= r <= 6 and 3 <= c <= 6:
+                    score += 0.5  
+    return score
+
+class myAgent():
     def __init__(self, _id):
         self.id = _id
-        self.game_rule = SequenceGameRule(NUM_PLAYERS)
+        from Sequence.sequence_model import SequenceGameRule
+        self.game_rule = SequenceGameRule(2)
 
-    def GetActions(self, state):
-        return self.game_rule.getLegalActions(state, self.id)
-
-    def DoAction(self, state, action):
-        score_before = state.agents[self.id].score
-        state = self.game_rule.generateSuccessor(state, action, self.id)
-        score_after = state.agents[self.id].score
-        return state, score_after > score_before
-    
-    # heuristic function to assign score
-    def Heuristic(self, state, action):
-        board = state.board.chips
-        agent_state = state.agents[self.id]
-        my_color = agent_state.colour
-        opp_color = agent_state.opp_colour
-        score = 0
-
-        if action["type"] == "place" and action["coords"]:
-            r, c = action["coords"]
-            if (r, c) in [(4,4), (4,5), (5,4), (5,5)]:
-                score += 10
-            for dr in [-1, 0, 1]:
-                for dc in [-1, 0, 1]:
-                    if dr == 0 and dc == 0:
-                        continue
-                    nr, nc = r + dr, c + dc
-                    if 0 <= nr < 10 and 0 <= nc < 10:
-                        if board[nr][nc] == my_color:
-                            score += 2
-        elif action["type"] == "remove" and action["coords"]:
-            r, c = action["coords"]
-            if board[r][c] == opp_color:
-                score += 5
-
-        return score
-    
-    # BFS
     def SelectAction(self, actions, rootstate):
         start_time = time.time()
-        queue = deque([(deepcopy(rootstate), [], 0)])
-        best_action = None
-        best_score = float('-inf')
+        root_score = light_heuristic(rootstate, self.id)
+        heap = [(-root_score, 0, deepcopy(rootstate), [])]  # max-heap
+        visited = set()
 
-        while queue and time.time() - start_time < THINKTIME:
-            state, path, depth = queue.popleft()
-            if depth > MAX_DEPTH:
+        while heap and time.time() - start_time < THINKTIME:
+            neg_score, depth, state, path = heapq.heappop(heap)
+
+            if depth >= MAX_DEPTH:
                 continue
 
-            new_actions = self.GetActions(state)
-            for action in new_actions:
+            legal_actions = self.game_rule.getLegalActions(state, self.id)
+            for action in legal_actions:
                 next_state = deepcopy(state)
-                next_state, goal = self.DoAction(next_state, action)
+                next_state = self.game_rule.generateSuccessor(next_state, action, self.id)
                 new_path = path + [action]
-                h_score = self.Heuristic(next_state, action)
+                state_key = str(next_state.board.chips) + str(next_state.agents[self.id].hand)
+                
+                if state_key in visited:
+                    continue
+                visited.add(state_key)
 
-                if h_score > best_score:
-                    best_score = h_score
-                    best_action = new_path[0]
+                if next_state.agents[self.id].score > state.agents[self.id].score:
+                    return new_path[0]  # 如果得分提高，立即返回
 
-                if depth + 1 <= MAX_DEPTH:
-                    queue.append((next_state, new_path, depth + 1))
+                h = light_heuristic(next_state, self.id)
+                heapq.heappush(heap, (-h, depth + 1, next_state, new_path))
 
-        return best_action if best_action else random.choice(actions)
+        return random.choice(actions)  # 时间耗尽 fallback
