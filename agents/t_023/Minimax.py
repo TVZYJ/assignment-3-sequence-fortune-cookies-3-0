@@ -9,7 +9,7 @@ class myAgent(Agent):
         super().__init__(_id)
         self.id = _id
         self.rule = GameRule(2)
-        self.TIME_LIMIT = 0.95
+        self.TIME_LIMIT = 0.9
         self.heuristic_scores = {}
 
     def _action_key(self, action):
@@ -23,6 +23,13 @@ class myAgent(Agent):
     def SelectAction(self, actions, game_state):
         print(f"[Agent {self.id}] === New SelectAction ===")
         turn_start = time.time()
+        for a in actions:
+            # Immediate center-win check
+            if a.get('type') == 'place' and self.is_centre_win(game_state, a):
+                return a
+            # Check if have an action that can directly form a sequence
+            if a['type'] == 'place' and self.is_sequence_move(game_state, a):
+                return a
 
         # 1) Heuristic evaluation and caching
         print(f"[Agent {self.id}] Computing heuristic scores...")
@@ -67,7 +74,34 @@ class myAgent(Agent):
         else:
             print(f"[Agent {self.id}] Minimax timed out, fallback heuristic: {best_h_action}")
             return best_h_action
-
+    
+    def is_centre_win(self, game_state, action):
+        # Simulate placement to check control of all four center positions
+        board = [row.copy() for row in game_state.board.chips]
+        r, c = action.get('coords', (None, None))
+        if r is None: return False
+        board[r][c] = game_state.agents[self.id].colour
+        centers = [(4,4), (4,5), (5,4), (5,5)]
+        for x, y in centers:
+            if board[x][y] != game_state.agents[self.id].colour:
+                return False
+        return True
+    
+    def is_sequence_move(self, game_state, action):
+        """
+        Use checkSeq to detect if placing at coords creates a new sequence immediately.
+        """
+        # Only 'place' actions can form a sequence
+        if action.get('type') != 'place' or 'coords' not in action:
+            return False
+        # Prepare board and player state
+        board = game_state.board.chips
+        plr_state = game_state.agents[self.id]
+        # Instantiate rule engine and check for new sequence
+        rule = GameRule(2)
+        seq_info, _ = rule.checkSeq(board, plr_state, action['coords'])
+        return seq_info is not None and seq_info.get('num_seq', 0) > 0
+    
     def ensure_opponent_hand(self, state, opponent_id):
         agent = state.agents[opponent_id]
         if not hasattr(agent, 'hand') or agent.hand is None:
@@ -158,14 +192,40 @@ class myAgent(Agent):
 
 
     def _eval_state(self, state):
-        seq_diff = state.agents[self.id].completed_seqs - state.agents[1-self.id].completed_seqs
-        seq_score = seq_diff * 1000
+        board = state.board.chips
+        my = state.agents[self.id]
+        opp = state.agents[1-self.id]
+        # 1) Sequence difference
+        seq_score = (my.completed_seqs - opp.completed_seqs) * 1000
+        # 2) Best personal move potential
         best_h = max(
             self.heuristic_scores.get(self._action_key(a), self.evaluate_action(a, state))
             for a in self.rule.getLegalActions(state, self.id)
         )
-        total = seq_score + best_h
-        print(f"[Agent {self.id}] _eval_state seq_score={seq_score} best_h={best_h:.2f} total={total:.2f}")
+        # 3) Center control difference
+        centers = [(4,4),(4,5),(5,4),(5,5)]
+        center_diff = sum(board[r][c]==my.colour for r,c in centers) - \
+                      sum(board[r][c]==opp.colour for r,c in centers)
+        # 4) Opponent threat potential
+        opp_best_h = max(
+            self.heuristic_scores.get(self._action_key(a), self.evaluate_action(a, state))
+            for a in self.rule.getLegalActions(state, 1-self.id)
+        )
+        # 5) Fork threat difference
+        key_pts = centers + [(0,0),(0,9),(9,0),(9,9)]
+        my_forks  = sum(self.count_forks(r,c,board,my.colour) for r,c in key_pts)
+        opp_forks = sum(self.count_forks(r,c,board,opp.colour) for r,c in key_pts)
+        fork_diff = my_forks - opp_forks
+ 
+        # Combined evaluation
+        total = (seq_score
+                 + best_h
+                 + 500 * center_diff
+                 - opp_best_h
+                 + 20 * fork_diff
+                 )
+        print(f"[Agent {self.id}] _eval_state seq={seq_score} h={best_h:.2f} center={center_diff} "
+              f"opp_h={opp_best_h:.2f} forks={fork_diff}  total={total:.2f}")
         return total
 
     def evaluate_action(self, action, game_state):
