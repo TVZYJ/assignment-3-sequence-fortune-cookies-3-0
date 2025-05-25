@@ -38,6 +38,30 @@ class myAgent(Agent):
                 return a
             elif a.get('type') == 'place' and a.get('coords') in center_positions:
                 return a
+        # # Dead-card trade: identify cards you can never place
+        # dead_cards = set()
+        # board = game_state.board.chips
+        # for a in actions:
+        #     if a.get('type') == 'trade':
+        #         play = a.get('play_card')
+        #         # skip Jacks—they’re never “dead”
+        #         if play in ['jd','jc','jh','js']:
+        #             continue
+        #         # if all potential spots are occupied, it’s dead
+        #         spots = COORDS.get(play, [])
+        #         if not any(board[r][c] == EMPTY for r,c in spots):
+        #             dead_cards.add(play)
+        # if dead_cards:
+        #     best_trade, best_score = None, float('-inf')
+        #     for a in actions:
+        #         if a.get('type') == 'trade' and a.get('play_card') in dead_cards:
+        #             # your evaluate_action already ranks draft cards
+        #             s = self.evaluate_action(a, game_state)
+        #             if s > best_score:
+        #                 best_score, best_trade = s, a
+        #     if best_trade:
+        #         return best_trade
+            
         # Heuristic caching
         self.heuristic_scores.clear()
         best_h_action, best_h_score = None, float('-inf')
@@ -301,8 +325,19 @@ class myAgent(Agent):
             r, c = coords
             score += self.evaluate_remove(r, c, board, opc) *5
         elif typ == 'trade':
-            # Jack priority
+            play = action.get('play_card')
             draft = action.get('draft_card')
+
+            # # --- DEAD‐CARD DETECTION BONUS ---
+            # # only non‐jack cards can be dead
+            # if play not in ('jd','jc','jh','js'):
+            #     spots = COORDS.get(play, [])
+            #     # if *all* these spots are currently occupied → it's dead
+            #     if all(board[r][c] != EMPTY for r,c in spots):
+            #         # give a huge bump so trading it away is favored
+            #         score += 50 
+
+            # Jack priority
             if draft in ['jd', 'jc']:
                 score += 100
             elif draft in ['jh', 'js']:
