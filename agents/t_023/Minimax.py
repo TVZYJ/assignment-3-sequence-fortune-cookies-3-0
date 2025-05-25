@@ -219,32 +219,31 @@ class myAgent(Agent):
         center_diff = sum(board[r][c]==my.colour for r,c in centers)- \
                       sum(board[r][c]==opp.colour for r,c in centers)
         center_score = center_diff*800
-
-        opp_id = 1 - self.id
-        opp_threats = 0
-        for a in self.rule.getLegalActions(state, opp_id):
-            if a.get('type') != 'place' or a.get('coords') is None:
-                continue
-
-            # simulate the opponent move
-            self.apply_action(state, a, opp_id)
-            # reuse your existing is_sequence_move check
-            if self.is_sequence_move(state, a):
-                opp_threats += 1
-            # roll it back
-            self.undo_action(state, a, opp_id)
-
-        threat_score = -opp_threats * 300
-
-        # my_moves  = len(self.rule.getLegalActions(state, self.id))
-        # opp_moves = len(self.rule.getLegalActions(state, 1-self.id))
-        # mobility_score = (my_moves - opp_moves) * 10
-
+        opp_colour    = state.agents[1-self.id].colour
+        opp_threats   = self._count_opponent_threats(state.board.chips, opp_colour)
+        threat_score  = -opp_threats * 200
         total = seq_score+best_h+center_score+threat_score
         self.eval_cache[h]=total
         return total
 
-
+    def _count_opponent_threats(self, board, opp_colour):
+        threats = 0
+        directions = [(1,0), (0,1), (1,1), (1,-1)]
+        N = 10
+        for dr, dc in directions:
+            # for each cell as a potential start of a 5-long window
+            for r in range(N):
+                for c in range(N):
+                    # build the five positions
+                    seq = [(r + dr*i, c + dc*i) for i in range(5)]
+                    # check that all are on-board
+                    if any(not (0 <= x < N and 0 <= y < N) for x,y in seq):
+                        continue
+                    vals = [board[x][y] for x,y in seq]
+                    if vals.count(opp_colour) == 4 and vals.count(EMPTY) == 1:
+                        threats += 1
+        return threats
+    
     def evaluate_action(self, action, game_state):
         board = game_state.board.chips
         myc = game_state.agents[self.id].colour
@@ -266,7 +265,7 @@ class myAgent(Agent):
                 elif held == 1:
                     score += 30
             dist = min(abs(r - cx) + abs(c - cy) for cx, cy in center)
-            K    = 3  # you can tune this up or down
+            K    = 5  # you can tune this up or down
             proximity_bonus = max(0, K - dist)
             score += proximity_bonus
 
@@ -361,7 +360,7 @@ class myAgent(Agent):
                     else:
                         cnt = -1; break
                 if cnt >= 3 and gaps <= 2 and cnt > max_pot:
-                    max_pot = cnt
+                    max_pot += cnt
         return max_pot
 
     def two_sided_score(self, r, c, board, colour):
