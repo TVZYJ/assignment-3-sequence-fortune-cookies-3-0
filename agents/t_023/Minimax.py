@@ -30,38 +30,69 @@ class myAgent(Agent):
     def SelectAction(self, actions, game_state):
         turn_start = time.time()
         center_positions = {(4,4), (4,5), (5,4), (5,5)}
+        # 0) Dead-card trades: find cards you can never play and trade them
+        dead_cards = set()
+        board = game_state.board.chips
+        for a in actions:
+            if a.get('type') == 'trade':
+                play = a.get('play_card')
+                if play not in ('jd','jc','jh','js'):
+                    spots = COORDS.get(play, [])
+                    if not any(board[r][c] == EMPTY for r, c in spots):
+                        dead_cards.add(play)
+        if dead_cards:
+            best_trade, best_score = None, float('-inf')
+            for a in actions:
+                if a.get('type') == 'trade' and a.get('play_card') in dead_cards:
+                    s = self.evaluate_action(a, game_state)
+                    if s > best_score:
+                        best_score, best_trade = s, a
+            if best_trade:
+                return best_trade
+            
         # Immediate win/sequence
         for a in actions:
             if a.get('type') == 'place' and self.is_centre_win(game_state, a):
                 return a
             elif a.get('type') == 'place' and self.is_sequence_move(game_state, a):
                 return a
+
             elif a.get('type') == 'place' and a.get('coords') in center_positions:
                 return a
-        # # Dead-card trade: identify cards you can never place
-        # dead_cards = set()
-        # board = game_state.board.chips
-        # for a in actions:
-        #     if a.get('type') == 'trade':
-        #         play = a.get('play_card')
-        #         # skip Jacks—they’re never “dead”
-        #         if play in ['jd','jc','jh','js']:
-        #             continue
-        #         # if all potential spots are occupied, it’s dead
-        #         spots = COORDS.get(play, [])
-        #         if not any(board[r][c] == EMPTY for r,c in spots):
-        #             dead_cards.add(play)
-        # if dead_cards:
-        #     best_trade, best_score = None, float('-inf')
-        #     for a in actions:
-        #         if a.get('type') == 'trade' and a.get('play_card') in dead_cards:
-        #             # your evaluate_action already ranks draft cards
-        #             s = self.evaluate_action(a, game_state)
-        #             if s > best_score:
-        #                 best_score, best_trade = s, a
-        #     if best_trade:
-        #         return best_trade
-            
+        for a in actions:
+            if a.get('type') == 'place':
+                play = a.get('play_card', '')
+                # two-eyed jack wild
+                if play in ('jh','js') and a['coords'] in center_positions:
+                    return a
+                # existing centre/sequence logic…
+                if self.is_centre_win(game_state, a):   return a
+                if self.is_sequence_move(game_state, a): return a
+                if a['coords'] in center_positions:      return a     
+        
+        best_remove, best_score = None, float('-inf')
+        curr_threats = self._count_opponent_threats(game_state.board.chips,
+                                                   game_state.agents[1-self.id].colour)
+        curr_potential = self._count_opponent_potential_threats(game_state.board.chips,
+                                                               game_state.agents[1-self.id].colour)
+        for a in actions:
+            if a.get('type') == 'remove':
+                # simulate removal
+                board_copy = [row.copy() for row in game_state.board.chips]
+                r, c = a['coords']
+                board_copy[r][c] = EMPTY
+                after_threats = self._count_opponent_threats(board_copy,
+                                           game_state.agents[1-self.id].colour)
+                after_potential = self._count_opponent_potential_threats(board_copy,
+                                           game_state.agents[1-self.id].colour)
+                blocked_immediate = curr_threats - after_threats
+                blocked_potential = curr_potential - after_potential
+                score = blocked_immediate * 10 + blocked_potential
+                if score > best_score:
+                    best_score, best_remove = score, a
+        if best_remove:
+            return best_remove
+        
         # Heuristic caching
         self.heuristic_scores.clear()
         best_h_action, best_h_score = None, float('-inf')
@@ -94,8 +125,41 @@ class myAgent(Agent):
                 best_move = mv
                 self.pv[d] = mv
         return best_move
+    
+    def blocks_opponent_threat(self, game_state, action):
+        # count how many open-ended opponent sequences of length 4 exist right now
+        before = self._count_opponent_threats(game_state.board.chips,
+                                            game_state.agents[1-self.id].colour)
+        # simulate the removal
+        board_copy = [row.copy() for row in game_state.board.chips]
+        r, c = action['coords']
+        if action.get('type') == 'place':
+            board_copy[r][c] = game_state.agents[self.id].colour
+        elif action.get('type') == 'remove':
+            board_copy[r][c] = EMPTY
 
-
+        after = self._count_opponent_threats(board_copy,
+                                            game_state.agents[1-self.id].colour)
+        
+        # if we knocked out at least one threat, this removal is critical
+        return after < before
+    
+    def _count_opponent_potential_threats(self, board, opp_colour):
+        """Count windows where opponent has 3 chips and 2 empties (potential threats)."""
+        threats = 0
+        directions = [(1,0), (0,1), (1,1), (1,-1)]
+        N = 10
+        for dr, dc in directions:
+            for r in range(N):
+                for c in range(N):
+                    window = [(r + dr*i, c + dc*i) for i in range(5)]
+                    if any(not (0 <= x < N and 0 <= y < N) for x,y in window):
+                        continue
+                    vals = [board[x][y] for x,y in window]
+                    if vals.count(opp_colour) == 3 and vals.count(EMPTY) == 2:
+                        threats += 1
+        return threats
+    
     def is_centre_win(self, game_state, action):
         board = [row.copy() for row in game_state.board.chips]
         r, c = action.get('coords', (None, None))
@@ -283,11 +347,11 @@ class myAgent(Agent):
             if (r, c) in center:
                 held = sum(1 for x, y in center if chips3[x][y] == myc)
                 if held >= 3:
-                    score += 100
+                    score += 800
                 elif held == 2:
-                    score += 80
+                    score += 500
                 elif held == 1:
-                    score += 30
+                    score += 200
             dist = min(abs(r - cx) + abs(c - cy) for cx, cy in center)
             K    = 5  # you can tune this up or down
             proximity_bonus = max(0, K - dist)
@@ -327,15 +391,6 @@ class myAgent(Agent):
         elif typ == 'trade':
             play = action.get('play_card')
             draft = action.get('draft_card')
-
-            # # --- DEAD‐CARD DETECTION BONUS ---
-            # # only non‐jack cards can be dead
-            # if play not in ('jd','jc','jh','js'):
-            #     spots = COORDS.get(play, [])
-            #     # if *all* these spots are currently occupied → it's dead
-            #     if all(board[r][c] != EMPTY for r,c in spots):
-            #         # give a huge bump so trading it away is favored
-            #         score += 50 
 
             # Jack priority
             if draft in ['jd', 'jc']:
