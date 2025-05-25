@@ -29,12 +29,70 @@ class myAgent(Agent):
 
     def SelectAction(self, actions, game_state):
         turn_start = time.time()
+        center_positions = {(4,4), (4,5), (5,4), (5,5)}
+        # 0) Dead-card trades: find cards you can never play and trade them
+        dead_cards = set()
+        board = game_state.board.chips
+        for a in actions:
+            if a.get('type') == 'trade':
+                play = a.get('play_card')
+                if play not in ('jd','jc','jh','js'):
+                    spots = COORDS.get(play, [])
+                    if not any(board[r][c] == EMPTY for r, c in spots):
+                        dead_cards.add(play)
+        if dead_cards:
+            best_trade, best_score = None, float('-inf')
+            for a in actions:
+                if a.get('type') == 'trade' and a.get('play_card') in dead_cards:
+                    s = self.evaluate_action(a, game_state)
+                    if s > best_score:
+                        best_score, best_trade = s, a
+            if best_trade:
+                return best_trade
+            
         # Immediate win/sequence
         for a in actions:
             if a.get('type') == 'place' and self.is_centre_win(game_state, a):
                 return a
-            if a.get('type') == 'place' and self.is_sequence_move(game_state, a):
+            elif a.get('type') == 'place' and self.is_sequence_move(game_state, a):
                 return a
+
+            elif a.get('type') == 'place' and a.get('coords') in center_positions:
+                return a
+        for a in actions:
+            if a.get('type') == 'place':
+                play = a.get('play_card', '')
+                # two-eyed jack wild
+                if play in ('jh','js') and a['coords'] in center_positions:
+                    return a
+                # existing centre/sequence logic…
+                if self.is_centre_win(game_state, a):   return a
+                if self.is_sequence_move(game_state, a): return a
+                if a['coords'] in center_positions:      return a     
+        
+        best_remove, best_score = None, float('-inf')
+        curr_threats = self._count_opponent_threats(game_state.board.chips,
+                                                   game_state.agents[1-self.id].colour)
+        curr_potential = self._count_opponent_potential_threats(game_state.board.chips,
+                                                               game_state.agents[1-self.id].colour)
+        for a in actions:
+            if a.get('type') == 'remove':
+                # simulate removal
+                board_copy = [row.copy() for row in game_state.board.chips]
+                r, c = a['coords']
+                board_copy[r][c] = EMPTY
+                after_threats = self._count_opponent_threats(board_copy,
+                                           game_state.agents[1-self.id].colour)
+                after_potential = self._count_opponent_potential_threats(board_copy,
+                                           game_state.agents[1-self.id].colour)
+                blocked_immediate = curr_threats - after_threats
+                blocked_potential = curr_potential - after_potential
+                score = blocked_immediate * 10 + blocked_potential
+                if score > best_score:
+                    best_score, best_remove = score, a
+        if best_remove:
+            return best_remove
+        
         # Heuristic caching
         self.heuristic_scores.clear()
         best_h_action, best_h_score = None, float('-inf')
@@ -67,8 +125,41 @@ class myAgent(Agent):
                 best_move = mv
                 self.pv[d] = mv
         return best_move
+    
+    def blocks_opponent_threat(self, game_state, action):
+        # count how many open-ended opponent sequences of length 4 exist right now
+        before = self._count_opponent_threats(game_state.board.chips,
+                                            game_state.agents[1-self.id].colour)
+        # simulate the removal
+        board_copy = [row.copy() for row in game_state.board.chips]
+        r, c = action['coords']
+        if action.get('type') == 'place':
+            board_copy[r][c] = game_state.agents[self.id].colour
+        elif action.get('type') == 'remove':
+            board_copy[r][c] = EMPTY
 
-
+        after = self._count_opponent_threats(board_copy,
+                                            game_state.agents[1-self.id].colour)
+        
+        # if we knocked out at least one threat, this removal is critical
+        return after < before
+    
+    def _count_opponent_potential_threats(self, board, opp_colour):
+        """Count windows where opponent has 3 chips and 2 empties (potential threats)."""
+        threats = 0
+        directions = [(1,0), (0,1), (1,1), (1,-1)]
+        N = 10
+        for dr, dc in directions:
+            for r in range(N):
+                for c in range(N):
+                    window = [(r + dr*i, c + dc*i) for i in range(5)]
+                    if any(not (0 <= x < N and 0 <= y < N) for x,y in window):
+                        continue
+                    vals = [board[x][y] for x,y in window]
+                    if vals.count(opp_colour) == 3 and vals.count(EMPTY) == 2:
+                        threats += 1
+        return threats
+    
     def is_centre_win(self, game_state, action):
         board = [row.copy() for row in game_state.board.chips]
         r, c = action.get('coords', (None, None))
@@ -80,11 +171,21 @@ class myAgent(Agent):
     def is_sequence_move(self, game_state, action):
         if action.get('type') != 'place' or 'coords' not in action:
             return False
-        board = game_state.board.chips
-        plr = game_state.agents[self.id]
-        rule = GameRule(2)
-        seq_info, _ = rule.checkSeq(board, plr, action['coords'])
-        return seq_info and seq_info.get('num_seq',0) > 0
+        # coords and colour
+        r, c = action['coords']
+        colour = game_state.agents[self.id].colour
+
+        # 1) Copy the board and simulate the placement
+        board_copy = [row.copy() for row in game_state.board.chips]
+        board_copy[r][c] = colour
+
+        # 2) Ask the SAME GameRule you use elsewhere
+        seq_info, _ = self.rule.checkSeq(board_copy,
+                                         game_state.agents[self.id],
+                                         (r, c))
+
+        # 3) Return True only if it actually forms 1+ sequences
+        return bool(seq_info and seq_info.get('num_seq', 0) > 0)
 
     def ensure_opponent_hand(self, state, opp_id):
         agent = state.agents[opp_id]
@@ -205,13 +306,32 @@ class myAgent(Agent):
         centers = [(4,4),(4,5),(5,4),(5,5)]
         center_diff = sum(board[r][c]==my.colour for r,c in centers)- \
                       sum(board[r][c]==opp.colour for r,c in centers)
-        center_score = center_diff*600
-        # cluster and frontier unchanged from before
-        total = seq_score+best_h+center_score
+        center_score = center_diff*800
+        opp_colour    = state.agents[1-self.id].colour
+        opp_threats   = self._count_opponent_threats(state.board.chips, opp_colour)
+        threat_score  = -opp_threats * 200
+        total = seq_score+best_h+center_score+threat_score
         self.eval_cache[h]=total
         return total
 
-
+    def _count_opponent_threats(self, board, opp_colour):
+        threats = 0
+        directions = [(1,0), (0,1), (1,1), (1,-1)]
+        N = 10
+        for dr, dc in directions:
+            # for each cell as a potential start of a 5-long window
+            for r in range(N):
+                for c in range(N):
+                    # build the five positions
+                    seq = [(r + dr*i, c + dc*i) for i in range(5)]
+                    # check that all are on-board
+                    if any(not (0 <= x < N and 0 <= y < N) for x,y in seq):
+                        continue
+                    vals = [board[x][y] for x,y in seq]
+                    if vals.count(opp_colour) == 4 and vals.count(EMPTY) == 1:
+                        threats += 1
+        return threats
+    
     def evaluate_action(self, action, game_state):
         board = game_state.board.chips
         myc = game_state.agents[self.id].colour
@@ -226,7 +346,16 @@ class myAgent(Agent):
             chips3[r][c] = myc
             if (r, c) in center:
                 held = sum(1 for x, y in center if chips3[x][y] == myc)
-                score += 50 if held >= 3 else 20
+                if held >= 3:
+                    score += 800
+                elif held == 2:
+                    score += 500
+                elif held == 1:
+                    score += 200
+            dist = min(abs(r - cx) + abs(c - cy) for cx, cy in center)
+            K    = 5  # you can tune this up or down
+            proximity_bonus = max(0, K - dist)
+            score += proximity_bonus
 
             pot = self.count_potential_sequence(r, c, board, myc)
             score += pot * 5 if pot >= 3 else pot * 2
@@ -260,8 +389,10 @@ class myAgent(Agent):
             r, c = coords
             score += self.evaluate_remove(r, c, board, opc) *5
         elif typ == 'trade':
-            # Jack priority
+            play = action.get('play_card')
             draft = action.get('draft_card')
+
+            # Jack priority
             if draft in ['jd', 'jc']:
                 score += 100
             elif draft in ['jh', 'js']:
@@ -319,7 +450,7 @@ class myAgent(Agent):
                     else:
                         cnt = -1; break
                 if cnt >= 3 and gaps <= 2 and cnt > max_pot:
-                    max_pot = cnt
+                    max_pot += cnt
         return max_pot
 
     def two_sided_score(self, r, c, board, colour):
