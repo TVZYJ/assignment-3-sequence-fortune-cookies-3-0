@@ -1,7 +1,11 @@
 from template import Agent
 from Sequence.sequence_model import SequenceGameRule
+from Sequence.sequence_utils import EMPTY
+from Sequence.sequence_model import COORDS
 import random
 import time
+
+heart_coords = [(4, 4), (4, 5), (5, 4), (5, 5)]
 class myAgent(Agent):
     def __init__(self, _id):
         super().__init__(_id)
@@ -32,13 +36,14 @@ class myAgent(Agent):
             seq_info, _ = self.rule.checkSeq(board, plr_state, (r, c))
             if seq_info is not None and seq_info['num_seq'] > 0:
                 return 99 if not is_double_j else 98
-
-            if (r, c) in heart_coords:
+            
+            if (r, c) in heart_coords:    
+                print("2.1")         
                 temp_board = [row[:] for row in board]
                 temp_board[r][c] = my_color
                 if all(temp_board[y][x] == my_color for y, x in heart_coords):
                     return 999
-
+                
             my_neighbors = 0
             for dr in [-1, 0, 1]:
                 for dc in [-1, 0, 1]:
@@ -49,6 +54,7 @@ class myAgent(Agent):
                         if board[nr][nc] == my_color:
                             my_neighbors += 1
             score += my_neighbors * (2.5 if is_double_j else 2)
+
 
             directions = [(-1, 0), (0, -1), (-1, -1), (-1, 1)]
             for dr, dc in directions:
@@ -103,6 +109,8 @@ class myAgent(Agent):
             min_dist_to_corner = min(abs(r - cr) + abs(c - cc) for cr, cc in corners)
             score += max(5 - min_dist_to_corner, 0)
 
+            return score
+
         elif action["type"] == "remove":
             print(f"[heuristic] Type: REMOVE {action}")
             if (r, c) in heart_coords and board[r][c] == opp_color:
@@ -145,6 +153,7 @@ class myAgent(Agent):
                     score += 40
                 elif count == 3:
                     score += 15
+            return score
 
         elif action["type"] == "trade":
             print(f"[heuristic] Type: TRADE {action}")
@@ -193,12 +202,10 @@ class myAgent(Agent):
             if draft_card in hand_cards:
                 score += 1.5
 
-        print(f"[heuristic] Finished {action}, took {time.time() - start:.4f} seconds")        
+            return score
+        
         return score
-
-    # def heuristic(self, game_state, action):
-    #     return random.randint(0, 10)
-
+    
     def SelectAction(self, actions, game_state):
         print("[SelectAction] Start selecting")
         K = 1
