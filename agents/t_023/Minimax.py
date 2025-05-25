@@ -29,11 +29,14 @@ class myAgent(Agent):
 
     def SelectAction(self, actions, game_state):
         turn_start = time.time()
+        center_positions = {(4,4), (4,5), (5,4), (5,5)}
         # Immediate win/sequence
         for a in actions:
             if a.get('type') == 'place' and self.is_centre_win(game_state, a):
                 return a
-            if a.get('type') == 'place' and self.is_sequence_move(game_state, a):
+            elif a.get('type') == 'place' and self.is_sequence_move(game_state, a):
+                return a
+            elif a.get('type') == 'place' and a.get('coords') in center_positions:
                 return a
         # Heuristic caching
         self.heuristic_scores.clear()
@@ -80,11 +83,21 @@ class myAgent(Agent):
     def is_sequence_move(self, game_state, action):
         if action.get('type') != 'place' or 'coords' not in action:
             return False
-        board = game_state.board.chips
-        plr = game_state.agents[self.id]
-        rule = GameRule(2)
-        seq_info, _ = rule.checkSeq(board, plr, action['coords'])
-        return seq_info and seq_info.get('num_seq',0) > 0
+        # coords and colour
+        r, c = action['coords']
+        colour = game_state.agents[self.id].colour
+
+        # 1) Copy the board and simulate the placement
+        board_copy = [row.copy() for row in game_state.board.chips]
+        board_copy[r][c] = colour
+
+        # 2) Ask the SAME GameRule you use elsewhere
+        seq_info, _ = self.rule.checkSeq(board_copy,
+                                         game_state.agents[self.id],
+                                         (r, c))
+
+        # 3) Return True only if it actually forms 1+ sequences
+        return bool(seq_info and seq_info.get('num_seq', 0) > 0)
 
     def ensure_opponent_hand(self, state, opp_id):
         agent = state.agents[opp_id]
@@ -205,9 +218,29 @@ class myAgent(Agent):
         centers = [(4,4),(4,5),(5,4),(5,5)]
         center_diff = sum(board[r][c]==my.colour for r,c in centers)- \
                       sum(board[r][c]==opp.colour for r,c in centers)
-        center_score = center_diff*600
-        # cluster and frontier unchanged from before
-        total = seq_score+best_h+center_score
+        center_score = center_diff*800
+
+        opp_id = 1 - self.id
+        opp_threats = 0
+        for a in self.rule.getLegalActions(state, opp_id):
+            if a.get('type') != 'place' or a.get('coords') is None:
+                continue
+
+            # simulate the opponent move
+            self.apply_action(state, a, opp_id)
+            # reuse your existing is_sequence_move check
+            if self.is_sequence_move(state, a):
+                opp_threats += 1
+            # roll it back
+            self.undo_action(state, a, opp_id)
+
+        threat_score = -opp_threats * 300
+
+        # my_moves  = len(self.rule.getLegalActions(state, self.id))
+        # opp_moves = len(self.rule.getLegalActions(state, 1-self.id))
+        # mobility_score = (my_moves - opp_moves) * 10
+
+        total = seq_score+best_h+center_score+threat_score
         self.eval_cache[h]=total
         return total
 
@@ -226,7 +259,16 @@ class myAgent(Agent):
             chips3[r][c] = myc
             if (r, c) in center:
                 held = sum(1 for x, y in center if chips3[x][y] == myc)
-                score += 50 if held >= 3 else 20
+                if held >= 3:
+                    score += 100
+                elif held == 2:
+                    score += 80
+                elif held == 1:
+                    score += 30
+            dist = min(abs(r - cx) + abs(c - cy) for cx, cy in center)
+            K    = 3  # you can tune this up or down
+            proximity_bonus = max(0, K - dist)
+            score += proximity_bonus
 
             pot = self.count_potential_sequence(r, c, board, myc)
             score += pot * 5 if pot >= 3 else pot * 2
