@@ -173,16 +173,17 @@ class myAgent(Agent):
         
         # Priority for special cards based on strategic value
         if card in ['jd', 'jc']:  # Two-eyed jacks have highest priority
-            features['two_eyed_jack'] = 2.0
+            features['two_eyed_jack'] = 3.0  # Increased for HOTB flexibility
         elif card in ['js', 'jh']:  # One-eyed jacks are second priority
-            features['one_eyed_jack'] = 1.5
+            features['one_eyed_jack'] = 2.5  # Increased for HOTB removal capability
         
         # Heart cards control center positions (HOTB strategy)
         if card in ['2h', '3h', '4h', '5h']:
             heart_positions = {'5h': (4, 4), '4h': (4, 5), '2h': (5, 4), '3h': (5, 5)}
             pos = heart_positions.get(card)
             if pos and board[pos[0]][pos[1]] == EMPTY:
-                features['strategic_heart'] = 1.8  # Higher weight for center control
+                hotb_weight = self.calculate_hotb_urgency(board)
+                features['strategic_heart'] = hotb_weight  # Dynamic HOTB weight
         
         # Dead card detection - avoid selecting useless cards
         if card not in ['jd', 'jc', 'js', 'jh'] and card in COORDS:
@@ -202,18 +203,19 @@ class myAgent(Agent):
         board = game_state.board.chips
         opponent_color = game_state.agents[self.opponent_id].colour
         
-        # Center removal has high priority for board control
+        # HOTB removal with dynamic urgency based on game state
         if position in [(4, 4), (4, 5), (5, 4), (5, 5)]:
-            features['strategic_removal'] = 2.0
+            hotb_urgency = self.calculate_hotb_urgency(board)
+            features['strategic_removal'] = hotb_urgency
             
-            # Check if opponent is threatening center control
-            opp_center_count = 0
-            for center_pos in [(4, 4), (4, 5), (5, 4), (5, 5)]:
-                if board[center_pos[0]][center_pos[1]] == opponent_color:
-                    opp_center_count += 1
+            # Critical HOTB defense when opponent controls 2+ center positions
+            my_color = game_state.agents[self.id].colour
+            my_center, opp_center = self.count_hotb_control(board, my_color, opponent_color)
             
-            if opp_center_count >= 3:  # Opponent close to controlling center
-                features['prevent_hotb'] = 3.0  # Emergency prevention
+            if opp_center >= 2:  # Opponent threatening HOTB win
+                features['prevent_hotb'] = 5.0  # Maximum priority
+            elif opp_center >= 1 and my_center == 0:  # Opponent getting advantage
+                features['prevent_hotb'] = 3.0  # High priority
         
         # Disruption detection for breaking opponent sequences
         if board[position[0]][position[1]] == opponent_color:
@@ -229,9 +231,15 @@ class myAgent(Agent):
         player_color = game_state.agents[self.id].colour
         opponent_color = game_state.agents[self.opponent_id].colour
         
-        # Center placement gets highest priority for winning strategy
+        # HOTB placement with dynamic priority based on game state
         if position in [(4, 4), (4, 5), (5, 4), (5, 5)]:
-            features['strategic_placement'] = 2.5
+            hotb_urgency = self.calculate_hotb_urgency(board)
+            features['strategic_placement'] = hotb_urgency
+            
+            # Immediate win check - if we can win by controlling HOTB
+            my_center, opp_center = self.count_hotb_control(board, player_color, opponent_color)
+            if my_center == 3 and opp_center == 0:  # We can win immediately
+                features['hotb_win'] = 10.0  # Absolute maximum priority
         
         # Evaluate sequence building potential
         x, y = position
@@ -327,6 +335,45 @@ class myAgent(Agent):
         
         return min(defensive_score, 2.0)  # Cap maximum defensive value
 
+    def calculate_hotb_urgency(self, board):
+        """Calculate dynamic HOTB urgency based on current board state"""
+        player_color = game_state.agents[self.id].colour if hasattr(self, 'id') else None
+        opponent_color = game_state.agents[self.opponent_id].colour if hasattr(self, 'opponent_id') else None
+        
+        # Use a simpler approach if we can't access game state
+        if not player_color or not opponent_color:
+            return 3.0  # Default high priority for HOTB
+        
+        my_center, opp_center = self.count_hotb_control(board, player_color, opponent_color)
+        
+        # Dynamic weight calculation based on HOTB control situation
+        if my_center == 3 and opp_center == 0:
+            return 10.0  # We can win immediately
+        elif opp_center >= 2:
+            return 8.0   # Opponent threatening win
+        elif opp_center == 1 and my_center == 0:
+            return 5.0   # Opponent getting advantage
+        elif my_center >= 2:
+            return 6.0   # We're close to winning
+        elif my_center == 1 and opp_center == 0:
+            return 4.0   # We have slight advantage
+        else:
+            return 3.0   # Normal HOTB priority
+
+    def count_hotb_control(self, board, my_color, opp_color):
+        """Count how many HOTB positions each player controls"""
+        hotb_positions = [(4, 4), (4, 5), (5, 4), (5, 5)]
+        my_count = 0
+        opp_count = 0
+        
+        for pos in hotb_positions:
+            if board[pos[0]][pos[1]] == my_color:
+                my_count += 1
+            elif board[pos[0]][pos[1]] == opp_color:
+                opp_count += 1
+        
+        return my_count, opp_count
+
     def get_distance_to_friendly_chips(self, position, game_state):
         if not position or position == (0, 0):
             return float('inf')
@@ -344,6 +391,12 @@ class myAgent(Agent):
                 elif (r, c) in strategic_positions and chips[r][c] == EMPTY:
                     friendly_positions.append((r, c))
         if not friendly_positions:
+            return float('inf')
+        min_distance = float('inf')
+        for friendly_pos in friendly_positions:
+            distance = abs(position[0] - friendly_pos[0]) + abs(position[1] - friendly_pos[1])
+            min_distance = min(min_distance, distance)
+        return min_distance
             return float('inf')
         min_distance = float('inf')
         for friendly_pos in friendly_positions:
