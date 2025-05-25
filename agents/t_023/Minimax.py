@@ -367,7 +367,7 @@ class myAgent(Agent):
             cnt = (self.count_connected(r, c, dr, dc, board, opc) +
                    self.count_connected(r, c, -dr, -dc, board, opc))
             if cnt >= 3:
-                val += cnt * 8
+                val += cnt * 10
             elif cnt == 2:
                 val += cnt * 5
         return val
