@@ -11,7 +11,9 @@ class myAgent(Agent):
         self.rule = GameRule(2)
         self.TIME_LIMIT = 0.9
         self.heuristic_scores = {}
-        self.eval_cache = {}  # transposition table cache
+        self.eval_cache = {}          # transposition table cache
+        self.killer_moves = {}        # depth -> [killer1, killer2]
+        self.pv = {} 
 
     def _action_key(self, action):
         return (
@@ -26,47 +28,46 @@ class myAgent(Agent):
         return tuple(tuple(row) for row in state.board.chips)
 
     def SelectAction(self, actions, game_state):
-        print(f"[Agent {self.id}] === New SelectAction ===")
         turn_start = time.time()
-        # Immediate win/sequence shortcuts
+        # Immediate win/sequence
         for a in actions:
             if a.get('type') == 'place' and self.is_centre_win(game_state, a):
                 return a
             if a.get('type') == 'place' and self.is_sequence_move(game_state, a):
                 return a
-
-        # 1) Heuristic evaluation and caching
-        print(f"[Agent {self.id}] Computing heuristic scores...")
+        # Heuristic caching
         self.heuristic_scores.clear()
-        best_h_score = float('-inf')
-        best_h_action = None
+        best_h_action, best_h_score = None, float('-inf')
         for a in actions:
             self.apply_action(game_state, a, self.id)
-            h_score = self.evaluate_action(a, game_state)
+            h = self.evaluate_action(a, game_state)
             self.undo_action(game_state, a, self.id)
-            key = self._action_key(a)
-            self.heuristic_scores[key] = h_score
-            if h_score > best_h_score:
-                best_h_score, best_h_action = h_score, a
-        print(f"[Agent {self.id}] Heuristic best: {best_h_action} ({best_h_score:.2f})")
-
-        # 2) Time guard for minimax
+            self.heuristic_scores[self._action_key(a)] = h
+            if h > best_h_score:
+                best_h_score, best_h_action = h, a
+        # Time and depth
         elapsed = time.time() - turn_start
         remaining = self.TIME_LIMIT - elapsed
-        if remaining <= 0.1:
+        if remaining < 0.1:
             return best_h_action
-
-        # 3) Dynamic depth
-        depth = 1
         if remaining > 0.6 * self.TIME_LIMIT:
-            depth = 3
+            max_depth = 4
         elif remaining > 0.3 * self.TIME_LIMIT:
-            depth = 2
+            max_depth = 3
+        else:
+            max_depth = 2
+        # Iterative deepening
+        best_move = best_h_action
+        for d in range(1, max_depth+1):
+            if time.time() - turn_start > self.TIME_LIMIT - 0.05:
+                break
+            self.start_time = turn_start
+            mv = self._timed_minimax(game_state, d)
+            if mv:
+                best_move = mv
+                self.pv[d] = mv
+        return best_move
 
-        # 4) Minimax
-        self.start_time = turn_start
-        action = self._timed_minimax(game_state, depth)
-        return action if action else best_h_action
 
     def is_centre_win(self, game_state, action):
         board = [row.copy() for row in game_state.board.chips]
@@ -85,82 +86,131 @@ class myAgent(Agent):
         seq_info, _ = rule.checkSeq(board, plr, action['coords'])
         return seq_info and seq_info.get('num_seq',0) > 0
 
-    def ensure_opponent_hand(self, state, opponent_id):
-        agent = state.agents[opponent_id]
-        if not hasattr(agent, 'hand') or agent.hand is None:
-            full_deck = [r+s for r in '23456789tjqka' for s in 'dchs']
-            used = []
-            for r in range(10):
-                for c in range(10):
-                    v = state.board.chips[r][c]
-                    if v and v!='jk': used.append(v)
-            used += state.deck.discards + state.board.draft
-            remaining = [card for card in full_deck if card not in used]
-            if len(remaining)<6: remaining += state.board.draft
-            agent.hand = random.sample(remaining, min(6,len(remaining)))
+    def ensure_opponent_hand(self, state, opp_id):
+        agent = state.agents[opp_id]
+        cur_draft = list(state.board.draft)
+        # If we've already initialized the opponent's hand, update it based on draft changes
+        if hasattr(agent, 'hand') and agent.hand is not None:
+            if hasattr(self, 'prev_draft') and self.prev_draft is not None:
+                prev_set = set(self.prev_draft)
+                curr_set = set(cur_draft)
+                picked = list(prev_set - curr_set)
+                if picked:
+                    # Opponent picked this card from draft
+                    agent.hand.append(picked[0])
+            # store current draft for next comparison
+            self.prev_draft = cur_draft.copy()
+            return
+        # First-time initialization: approximate opponent hand
+        full_deck = [r + s for r in '23456789tjqka' for s in 'dchs']
+        used = [v for row in state.board.chips for v in row if v and v != 'jk']
+        used += state.deck.discards + cur_draft
+        remaining = [c for c in full_deck if c not in used]
+        if len(remaining) < 6:
+            remaining += cur_draft
+        agent.hand = random.sample(remaining, min(6, len(remaining)))
+        # initialize prev_draft
+        self.prev_draft = cur_draft.copy()
 
-    def _timed_minimax(self, root_state, depth):
+    def _timed_minimax(self, root, depth):
         def max_value(state, d, alpha, beta):
-            if time.time()-self.start_time > self.TIME_LIMIT or d==0 or self.rule.gameEnds():
+            if time.time()-self.start_time>self.TIME_LIMIT or d==0 or self.rule.gameEnds():
                 return self._eval_state(state)
             v = float('-inf')
-            # move ordering by heuristic
-            children = self.rule.getLegalActions(state, self.id)
-            children.sort(key=lambda a: self.heuristic_scores.get(self._action_key(a),0), reverse=True)
+            children = self.rule.getLegalActions(state,self.id)
+            # PV and killer ordering
+            if d in self.killer_moves:
+                for km in self.killer_moves[d]:
+                    if km in children:
+                        children.remove(km)
+                        children.insert(0,km)
+            if d-1 in self.pv:
+                pv_move = self.pv[d-1]
+                if pv_move in children:
+                    children.remove(pv_move)
+                    children.insert(0,pv_move)
+            children.sort(key=lambda a:self.heuristic_scores.get(self._action_key(a),0),reverse=True)
             for a in children:
-                if time.time()-self.start_time > self.TIME_LIMIT: break
+                if time.time()-self.start_time>self.TIME_LIMIT: break
                 self.apply_action(state,a,self.id)
-                v = max(v, min_value(state,d-1,alpha,beta))
+                t = min_value(state,d-1,alpha,beta)
                 self.undo_action(state,a,self.id)
+                if t>v: v,t=v,t
                 alpha = max(alpha,v)
-                if beta<=alpha: break
+                if alpha>=beta:
+                    # record killer
+                    self.killer_moves.setdefault(d,[])
+                    if a not in self.killer_moves[d]:
+                        self.killer_moves[d].append(a)
+                        if len(self.killer_moves[d])>2:
+                            self.killer_moves[d].pop(0)
+                    break
             return v
+
         def min_value(state, d, alpha, beta):
-            if time.time()-self.start_time > self.TIME_LIMIT or d==0 or self.rule.gameEnds():
+            if time.time()-self.start_time>self.TIME_LIMIT or d==0 or self.rule.gameEnds():
                 return self._eval_state(state)
             v = float('inf')
             opp = 1-self.id
             self.ensure_opponent_hand(state,opp)
             children = self.rule.getLegalActions(state,opp)
-            # order opponent moves too
-            children.sort(key=lambda a: self.heuristic_scores.get(self._action_key(a),0))
+            if d in self.killer_moves:
+                for km in self.killer_moves[d]:
+                    if km in children:
+                        children.remove(km)
+                        children.insert(0,km)
+            children.sort(key=lambda a:self.heuristic_scores.get(self._action_key(a),0))
             for a in children:
-                if time.time()-self.start_time > self.TIME_LIMIT: break
+                if time.time()-self.start_time>self.TIME_LIMIT: break
                 self.apply_action(state,a,opp)
-                v = min(v, max_value(state,d-1,alpha,beta))
+                t = max_value(state,d-1,alpha,beta)
                 self.undo_action(state,a,opp)
+                if t<v: v,t=v,t
                 beta = min(beta,v)
-                if beta<=alpha: break
+                if beta<=alpha:
+                    self.killer_moves.setdefault(d,[])
+                    if a not in self.killer_moves[d]:
+                        self.killer_moves[d].append(a)
+                        if len(self.killer_moves[d])>2:
+                            self.killer_moves[d].pop(0)
+                    break
             return v
-        best_act,best_score = None, float('-inf')
-        root_moves = self.rule.getLegalActions(root_state,self.id)
-        # order root moves by heuristic
-        root_moves.sort(key=lambda a: self.heuristic_scores.get(self._action_key(a),0), reverse=True)
-        for a in root_moves:
-            if time.time()-self.start_time > self.TIME_LIMIT: break
-            self.apply_action(root_state,a,self.id)
-            score = min_value(root_state,depth-1,float('-inf'),float('inf'))
-            self.undo_action(root_state,a,self.id)
-            if score>best_score:
-                best_score, best_act = score, a
-        return best_act
 
+        best_act,best_score = None,float('-inf')
+        children = self.rule.getLegalActions(root,self.id)
+        # PV/killer/root ordering
+        if 0 in self.pv and self.pv[0] in children:
+            children.remove(self.pv[0]); children.insert(0,self.pv[0])
+        for km in self.killer_moves.get(depth,[]):
+            if km in children:
+                children.remove(km); children.insert(0,km)
+        children.sort(key=lambda a:self.heuristic_scores.get(self._action_key(a),0),reverse=True)
+        for a in children:
+            if time.time()-self.start_time>self.TIME_LIMIT: break
+            self.apply_action(root,a,self.id)
+            s = min_value(root,depth-1,float('-inf'),float('inf'))
+            self.undo_action(root,a,self.id)
+            if s>best_score:
+                best_score,best_act=s,a
+        return best_act
+    
     def _eval_state(self,state):
         h = self._board_hash(state)
-        if h in self.eval_cache:
-            return self.eval_cache[h]
+        if h in self.eval_cache: return self.eval_cache[h]
         board = state.board.chips
-        my = state.agents[self.id]; opp=state.agents[1-self.id]
-        seq_score = (my.completed_seqs-opp.completed_seqs)*500  # lighter seq weight
+        my,opp = state.agents[self.id],state.agents[1-self.id]
+        seq_score = (my.completed_seqs-opp.completed_seqs)*500
         best_h = max(self.heuristic_scores.get(self._action_key(a),self.evaluate_action(a,state))
                      for a in self.rule.getLegalActions(state,self.id))
         centers = [(4,4),(4,5),(5,4),(5,5)]
-        center_diff = sum(board[r][c]==my.colour for r,c in centers) - \
+        center_diff = sum(board[r][c]==my.colour for r,c in centers)- \
                       sum(board[r][c]==opp.colour for r,c in centers)
-        center_score = center_diff*1000                              # heavy center
-        total = seq_score + best_h + center_score
-        self.eval_cache[h] = total
+        center_score = center_diff*600
+        # cluster and frontier unchanged from before
+        total = seq_score+best_h+center_score
+        self.eval_cache[h]=total
         return total
+
 
     def evaluate_action(self, action, game_state):
         board = game_state.board.chips
@@ -184,6 +234,28 @@ class myAgent(Agent):
             score += self.two_sided_score(r, c, board, myc) *2
             score += self.count_forks(r, c, board, myc) *4
             score += self.opponent_block_score(r, c, board, opc) *8
+
+            # -- cluster bonus: favor crowding near own chips --
+            cluster = 0
+            for dr in (-1,0,1):
+                for dc in (-1,0,1):
+                    if dr==0 and dc==0: continue
+                    nr, nc = r+dr, c+dc
+                    if 0<=nr<10 and 0<=nc<10 and board[nr][nc] == myc:
+                        cluster += 1
+            score += cluster * 3
+
+            # -- growing frontier count: favor expanding cluster frontier --
+            frontier = set()
+            # include this new chip in frontier calc
+            chips_coords = [(i,j) for i in range(10) for j in range(10) if board[i][j]==myc] + [(r,c)]
+            for (pr, pc) in chips_coords:
+                for dr, dc in [(1,0),(0,1),( -1,0),(0,-1),(1,1),(1,-1),(-1,1),(-1,-1)]:
+                    nr, nc = pr+dr, pc+dc
+                    if 0<=nr<10 and 0<=nc<10 and board[nr][nc]==EMPTY:
+                        frontier.add((nr,nc))
+            score += len(frontier) * 2
+
         elif typ == 'remove' and coords:
             r, c = coords
             score += self.evaluate_remove(r, c, board, opc) *5
