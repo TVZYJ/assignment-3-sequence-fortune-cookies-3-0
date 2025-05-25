@@ -167,41 +167,165 @@ class myAgent(Agent):
             features = self.extract_placement_features(action['coords'], game_state)
         return features
 
-
     def extract_card_features(self, card, game_state):
         features = WeightVector()
-        if card in ['jd', 'jc']:
-            features['two_eyed_jack'] = 1.0
-        elif card in ['js', 'jh']:
-            features['one_eyed_jack'] = 1.0
+        board = game_state.board.chips
+        
+        # Priority for special cards based on strategic value
+        if card in ['jd', 'jc']:  # Two-eyed jacks have highest priority
+            features['two_eyed_jack'] = 2.0
+        elif card in ['js', 'jh']:  # One-eyed jacks are second priority
+            features['one_eyed_jack'] = 1.5
+        
+        # Heart cards control center positions (HOTB strategy)
         if card in ['2h', '3h', '4h', '5h']:
-            features['strategic_heart'] = 1.0
+            heart_positions = {'5h': (4, 4), '4h': (4, 5), '2h': (5, 4), '3h': (5, 5)}
+            pos = heart_positions.get(card)
+            if pos and board[pos[0]][pos[1]] == EMPTY:
+                features['strategic_heart'] = 1.8  # Higher weight for center control
+        
+        # Dead card detection - avoid selecting useless cards
+        if card not in ['jd', 'jc', 'js', 'jh'] and card in COORDS:
+            available_positions = 0
+            for pos in COORDS[card]:
+                if board[pos[0]][pos[1]] == EMPTY:
+                    available_positions += 1
+            if available_positions == 0:
+                features['dead_card'] = -2.0  # Heavy penalty for dead cards
+            else:
+                features['card_utility'] = min(available_positions / 2.0, 1.0)
+        
         return features
 
     def extract_removal_features(self, position, game_state):
         features = WeightVector()
+        board = game_state.board.chips
+        opponent_color = game_state.agents[self.opponent_id].colour
+        
+        # Center removal has high priority for board control
         if position in [(4, 4), (4, 5), (5, 4), (5, 5)]:
-            features['strategic_removal'] = 1.0
+            features['strategic_removal'] = 2.0
+            
+            # Check if opponent is threatening center control
+            opp_center_count = 0
+            for center_pos in [(4, 4), (4, 5), (5, 4), (5, 5)]:
+                if board[center_pos[0]][center_pos[1]] == opponent_color:
+                    opp_center_count += 1
+            
+            if opp_center_count >= 3:  # Opponent close to controlling center
+                features['prevent_hotb'] = 3.0  # Emergency prevention
+        
+        # Disruption detection for breaking opponent sequences
+        if board[position[0]][position[1]] == opponent_color:
+            features['disrupt_opponent'] = 1.0
+            threat_level = self.assess_threat_level(position, board, opponent_color)
+            features['threat_neutralization'] = threat_level
+        
         return features
 
     def extract_placement_features(self, position, game_state):
         features = WeightVector()
-        if position in [(4, 4), (4, 5), (5, 4), (5, 5)]:
-            features['strategic_placement'] = 1.0
-        # Check for adjacent friendly chips
         board = game_state.board.chips
+        player_color = game_state.agents[self.id].colour
+        opponent_color = game_state.agents[self.opponent_id].colour
+        
+        # Center placement gets highest priority for winning strategy
+        if position in [(4, 4), (4, 5), (5, 4), (5, 5)]:
+            features['strategic_placement'] = 2.5
+        
+        # Evaluate sequence building potential
         x, y = position
-        player_col = game_state.agents[self.id].colour
-        count = 0
-        for dx in [-1, 0, 1]:
-            for dy in [-1, 0, 1]:
-                if dx == 0 and dy == 0: continue
-                nx, ny = x+dx, y+dy
-                if 0 <= nx < 10 and 0 <= ny < 10:
-                    if board[nx][ny] == player_col:
-                        count += 1
-        features['adj_friends'] = count
+        if board[x][y] == EMPTY:
+            # Calculate connection strength in all four directions
+            connection_strength = self.calculate_connection_strength(position, board, player_color)
+            features['connection_potential'] = connection_strength
+            
+            # Defensive value for blocking opponent sequences
+            defensive_value = self.calculate_defensive_value(position, board, opponent_color)
+            features['defensive_value'] = defensive_value
+            
+            # Count adjacent friendly chips for clustering strategy
+            adj_friends = 0
+            for dx in [-1, 0, 1]:
+                for dy in [-1, 0, 1]:
+                    if dx == 0 and dy == 0: continue
+                    nx, ny = x+dx, y+dy
+                    if 0 <= nx < 10 and 0 <= ny < 10:
+                        if board[nx][ny] == player_color:
+                            adj_friends += 1
+            features['adj_friends'] = adj_friends / 8.0  # Normalize to [0,1]
+        
         return features
+
+    def assess_threat_level(self, position, board, opponent_color):
+        """Evaluate the threat level of opponent chips at this position"""
+        x, y = position
+        max_threat = 0
+        
+        # Check consecutive opponent chips in four directions
+        directions = [(0, 1), (1, 0), (1, 1), (1, -1)]
+        for dx, dy in directions:
+            count = 0
+            # Count in positive direction
+            for i in range(1, 5):
+                nx, ny = x + dx*i, y + dy*i
+                if 0 <= nx < 10 and 0 <= ny < 10 and board[nx][ny] == opponent_color:
+                    count += 1
+                else:
+                    break
+            # Count in negative direction
+            for i in range(1, 5):
+                nx, ny = x - dx*i, y - dy*i
+                if 0 <= nx < 10 and 0 <= ny < 10 and board[nx][ny] == opponent_color:
+                    count += 1
+                else:
+                    break
+            max_threat = max(max_threat, count)
+        
+        return min(max_threat / 4.0, 1.0)  # Normalize threat level to [0,1]
+
+    def calculate_connection_strength(self, position, board, player_color):
+        """Calculate the connection strength for sequence building at this position"""
+        x, y = position
+        total_strength = 0
+        
+        directions = [(0, 1), (1, 0), (1, 1), (1, -1)]
+        for dx, dy in directions:
+            line_strength = 0
+            # Check sequence potential in this direction
+            for i in range(-4, 5):
+                if i == 0: continue
+                nx, ny = x + dx*i, y + dy*i
+                if 0 <= nx < 10 and 0 <= ny < 10:
+                    if board[nx][ny] == player_color:
+                        line_strength += 1
+            total_strength += line_strength
+        
+        return min(total_strength / 16.0, 1.0)  # Normalize to [0,1]
+
+    def calculate_defensive_value(self, position, board, opponent_color):
+        """Calculate the defensive value of placing a chip at this position"""
+        x, y = position
+        defensive_score = 0
+        
+        directions = [(0, 1), (1, 0), (1, 1), (1, -1)]
+        for dx, dy in directions:
+            opp_count = 0
+            # Count opponent chips in this direction
+            for i in range(-4, 5):
+                if i == 0: continue
+                nx, ny = x + dx*i, y + dy*i
+                if 0 <= nx < 10 and 0 <= ny < 10:
+                    if board[nx][ny] == opponent_color:
+                        opp_count += 1
+            
+            # Higher defensive value if opponent has many chips in this direction
+            if opp_count >= 3:
+                defensive_score += 2.0
+            elif opp_count >= 2:
+                defensive_score += 1.0
+        
+        return min(defensive_score, 2.0)  # Cap maximum defensive value
 
     def get_distance_to_friendly_chips(self, position, game_state):
         if not position or position == (0, 0):
