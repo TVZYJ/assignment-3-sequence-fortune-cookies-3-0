@@ -208,28 +208,27 @@ class myAgent(Agent):
         
         return score
     
+    # real BFS
     def SelectAction(self, actions, game_state):
-        import heapq
         start_time = time.time()
         best_action = None
         best_score = float('-inf')
-        max_depth = 2  # set the max depth
-
-        # each node is a (priority_score, depth, action_seq)
+        max_depth = 4
         count = 0
         frontier = []
 
         for action in actions[:self.branching_limit]:
             try:
-                score = self.heuristic(game_state, action)
-                heapq.heappush(frontier, (-score, 1, count, [action]))
+                successor = self.rule.generateSuccessor(game_state, action, self.id)
+                score = self.heuristic(successor, action)
+                heapq.heappush(frontier, (-score, 1, count, successor, [action]))
                 count += 1
             except Exception as e:
-                print(f"[initial action goes wrong] {e}")
+                print(f"[initial action error] {e}")
                 continue
 
         while frontier and time.time() - start_time < self.max_time:
-            neg_score, depth, _, action_seq = heapq.heappop(frontier)
+            neg_score, depth, _, state, action_seq = heapq.heappop(frontier)
             first_action = action_seq[0]
 
             if depth == max_depth:
@@ -238,16 +237,67 @@ class myAgent(Agent):
                     best_action = first_action
                 continue
 
-            for next_action in actions[:self.branching_limit]:
+            try:
+                next_actions = self.rule.getLegalActions(state, self.id)
+            except:
+                continue
+
+            for next_action in next_actions[:self.branching_limit]:
                 try:
-                    new_score = self.heuristic(game_state, next_action)
-                    heapq.heappush(frontier, (-(new_score), depth + 1, count, action_seq + [next_action]))
+                    new_state = self.rule.generateSuccessor(state, next_action, self.id)
+                    new_score = self.heuristic(new_state, next_action)
+                    heapq.heappush(frontier, (-(new_score), depth + 1, count, new_state, action_seq + [next_action]))
                     count += 1
                 except Exception as e:
-                    print(f"[expanding actions go wrong] {e}")
+                    print(f"[expanding action error] {e}")
                     continue
 
         return best_action if best_action else random.choice(actions)
+    
+
+    
+    # # fake BFS
+    # def SelectAction(self, actions, game_state):
+    #     start_time = time.time()
+    #     best_action = None
+    #     best_score = float('-inf')
+    #     max_depth = 2  # set the max depth
+
+    #     # each node is a (priority_score, depth, action_seq)
+    #     count = 0
+    #     frontier = []
+
+    #     for action in actions[:self.branching_limit]:
+    #         try:
+    #             score = self.heuristic(game_state, action)
+    #             heapq.heappush(frontier, (-score, 1, count, [action]))
+    #             count += 1
+    #         except Exception as e:
+    #             print(f"[initial action goes wrong] {e}")
+    #             continue
+
+    #     while frontier and time.time() - start_time < self.max_time:
+    #         neg_score, depth, _, action_seq = heapq.heappop(frontier)
+    #         first_action = action_seq[0]
+
+    #         if depth == max_depth:
+    #             if -neg_score > best_score:
+    #                 best_score = -neg_score
+    #                 best_action = first_action
+    #             continue
+
+    #         for next_action in actions[:self.branching_limit]:
+    #             try:
+    #                 new_score = self.heuristic(game_state, next_action)
+    #                 heapq.heappush(frontier, (-(new_score), depth + 1, count, action_seq + [next_action]))
+    #                 count += 1
+    #             except Exception as e:
+    #                 print(f"[expanding actions go wrong] {e}")
+    #                 continue
+
+    #     return best_action if best_action else random.choice(actions)
+
+
     
     # def SelectAction(self, actions, game_state):
     #     # K = 15
