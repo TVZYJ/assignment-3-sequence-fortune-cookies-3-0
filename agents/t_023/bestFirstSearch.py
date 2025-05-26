@@ -4,6 +4,7 @@ from Sequence.sequence_utils import EMPTY
 from Sequence.sequence_model import COORDS
 import random
 import time
+import heapq
 
 heart_coords = [(4, 4), (4, 5), (5, 4), (5, 5)]
 class myAgent(Agent):
@@ -13,6 +14,7 @@ class myAgent(Agent):
         self.rule = SequenceGameRule(2)
         self.max_time = 0.9
         self.branching_limit = 10  # maximum to expand 10 next actions 
+
 
     def heuristic(self, game_state, action):
         start = time.time()
@@ -206,21 +208,54 @@ class myAgent(Agent):
         
         return score
     
+    
+    # def SelectAction(self, actions, game_state):
+    #     start_time = time.time()
+    #     frontier = []
+    #     visited = set()
+        
+    #     for i, action in enumerate(actions[:self.branching_limit]):
+    #         try:
+    #             print(f"try action {i}: {action}")
+    #             t1 = time.time()
+    #             successor = self.rule.generateSuccessor(game_state, action, self.id)
+    #             t2 = time.time()
+    #             print(f"generateSuccessor takes: {t2 - t1:.4f} seconds")
+    #             print("999")
+    #             h_score = -self.heuristic(successor, action)
+    #             heapq.heappush(frontier, (h_score, action, successor))
+    #         except Exception as e:
+    #             print(f"[action {i} wrong] {e}")
+    #             continue
+                                              
+    #     best_action = None
+    #     best_score = float('-inf')
+
+    #     while frontier and time.time() - start_time < self.max_time:
+    #         h_score, action, state = heapq.heappop(frontier)
+    #         if -h_score > best_score:
+    #             best_score = -h_score
+    #             best_action = action
+
+    #         # Optionally expand one more layer (depth = 2)
+    #         legal_actions = self.rule.getLegalActions(state, self.id)
+    #         for a in legal_actions[:self.branching_limit]:
+    #             successor = self.rule.generateSuccessor(state, a, self.id)
+    #             score = -self.heuristic(successor, a)
+    #             heapq.heappush(frontier, (score, a, successor))
+
+    #     if best_action:
+    #         return best_action
+    #     else:
+    #         return random.choice(actions)
+    
     def SelectAction(self, actions, game_state):
-        print("[SelectAction] Start selecting")
-        K = 1
-        random.shuffle(actions)
-        limited_actions = actions[:K]  # take first K actions only
-        start_time = time.time()
+        # K = 15
+        # limited_actions = actions[:K]  # take first K actions only
         scored = []
 
         # only considers first K actions
-        for (i, action) in enumerate(limited_actions):  
-            # timeout
-            if time.time() - start_time > self.max_time:
-                print("[SelectAction] Timeout before evaluating action")
-                break
-            print(f"[SelectAction] Evaluating action {i}")
+        for action in actions:  
             score = self.heuristic(game_state, action)
             scored.append((score, action)) 
 
@@ -231,3 +266,4 @@ class myAgent(Agent):
         best_actions = [action for score, action in scored if score == max_score]
         
         return random.choice(best_actions)
+
