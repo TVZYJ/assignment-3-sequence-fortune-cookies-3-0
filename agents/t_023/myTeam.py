@@ -9,7 +9,7 @@ class myAgent(Agent):
         super().__init__(_id)
         self.id = _id
         self.rule = GameRule(2)
-        self.TIME_LIMIT = 0.9
+        self.TIME_LIMIT = 0.95
         self.heuristic_scores = {}
         self.eval_cache = {}          # transposition table cache
         self.killer_moves = {}        # depth -> [killer1, killer2]
