@@ -5,56 +5,58 @@ from Sequence.sequence_utils import EMPTY
 from Sequence.sequence_model import COORDS
 import random
 import time
-import heapq
 import copy
 
 heart_coords = [(4, 4), (4, 5), (5, 4), (5, 5)]
 corner_coords = [(0, 0), (0, 9), (9, 0), (9, 9)]
+
 class myAgent(Agent):
     def __init__(self, _id):
         super().__init__(_id)
         self.id = _id
         self.rule = SequenceGameRule(2)
         self.max_time = 0.9
-        # self.branching_limit = 30  # maximum to expand 10 next actions 
-    
-    # Greedy
+
     def heuristic(self, game_state, action):
         plr_state = game_state.agents[self.id]
         board = game_state.board.chips
         my_color = plr_state.colour
         opp_color = plr_state.opp_colour
-        # Rule-based shortcut — try forming sequence immediately
-        try:
-            simulated = copy.deepcopy(game_state)
-            simulated = self.rule.generateSuccessor(simulated, action, self.id)
-            temp_board = simulated.board.chips
-            # top priority for Heart of Board
-            if all(temp_board[y][x] == my_color for y, x in heart_coords):
-                return 1000
-            
-            # second priority for forming a sequence
-            plr_sim = simulated.agents[self.id]
-            if action["type"] == "place" and action["coords"] is not None:
-                seq_info, _ = self.rule.checkSeq(temp_board, plr_sim, action["coords"])
-                if seq_info and seq_info["num_seq"] > 0:
-                    if any(coord in corner_coords for coord in seq_info.get("sequence", [])):
-                        return 110  # use corner to form a sequence
-                    return 999
-                
-        except Exception as e:
-            print(f"[rule-based shortcut error] {e}")
+
         score = 0
 
-        if action["type"] == "place":
+        if action["type"] == "place" and action["coords"] is not None:
             r, c = action["coords"]
 
-            # form sequence
+            # handle two-eyed Jack (jc, jd)
+            play_card = action.get("play_card")
+            if play_card in ['jd', 'jc']:
+                if (r, c) in heart_coords:
+                    return 950
+                opp_threat = self._block_opponent_potential_line_score(board, r, c, opp_color)
+                if opp_threat >= 4:
+                    return 940
+                my_potential = self._potential_line_score(board, r, c, my_color)
+                if my_potential >= 4:
+                    return 930
+                # fallback to normal score below if none of the above match
+
+            if (r, c) in heart_coords:
+                try:
+                    simulated = copy.deepcopy(game_state)
+                    simulated = self.rule.generateSuccessor(simulated, action, self.id)
+                    temp_board = simulated.board.chips
+                    if all(temp_board[y][x] == my_color for y, x in heart_coords):
+                        return 1000
+                except:
+                    pass
+
             seq_info, _ = self.rule.checkSeq(board, plr_state, (r, c))
             if seq_info and seq_info["num_seq"] > 0:
-                return 99
+                if any(coord in corner_coords for coord in seq_info.get("sequence", [])):
+                    return 110
+                return 999
 
-            # take Heart of the Board
             if (r, c) in heart_coords:
                 temp_board = [row[:] for row in board]
                 temp_board[r][c] = my_color
@@ -62,7 +64,6 @@ class myAgent(Agent):
                     return 100
                 score += 20
 
-            # surrounding my chips
             for dr in [-1, 0, 1]:
                 for dc in [-1, 0, 1]:
                     nr, nc = r + dr, c + dc
@@ -70,33 +71,35 @@ class myAgent(Agent):
                         if board[nr][nc] == my_color:
                             score += 1
 
-            # board of heart priority
             score += max(5 - (abs(r - 4.5) + abs(c - 4.5)), 0)
+            score += self._potential_line_score(board, r, c, my_color) * 10
+
+            opp_threat = self._block_opponent_potential_line_score(board, r, c, opp_color)
+            if opp_threat >= 4:
+                score += 50
+            elif opp_threat == 3:
+                score += 25
+            elif opp_threat == 2:
+                score += 10
 
         elif action["type"] == "remove":
             r, c = action["coords"]
             if board[r][c] != opp_color:
-                return 0  # not remove 
+                return 0
 
-            # break potential sequence
             if self._is_part_of_opponent_line(board, r, c, opp_color):
                 score += 60
 
-            # break Heart of Board
             if (r, c) in heart_coords:
                 opp_heart = sum(1 for y, x in heart_coords if board[y][x] == opp_color)
                 if opp_heart >= 3:
-                    return 90  # remove Heart of Board immediately
+                    return 90
                 score += 30
 
-            # centre preference
             score += max(5 - (abs(r - 4.5) + abs(c - 4.5)), 0)
 
-
         elif action["type"] == "trade":
-            my_hand = game_state.agents[self.id].hand
-            board = game_state.board.chips
-
+            my_hand = plr_state.hand
             dead_count = 0
             for card in my_hand:
                 coords = COORDS.get(card, [])
@@ -104,36 +107,61 @@ class myAgent(Agent):
                     dead_count += 1
 
             if dead_count >= 2:
-                return 40  # more than 2 dead cards 
+                return 40
             elif dead_count == 1:
-                return 15  # one dead card
+                return 15
             else:
-                return 1  # no dead card, no need to trade
+                return 1
+
         return score
-    
-    def SelectAction(self, actions, game_state):
-        # K = 15
-        # limited_actions = actions[:K]  # take first K actions only
-        scored = []
 
-        # only considers first K actions
-        for action in actions:  
-            score = self.heuristic(game_state, action)
-            scored.append((score, action)) 
+    def _potential_line_score(self, board, r, c, my_color):
+        directions = [(-1, 0), (1, 0), (0, -1), (0, 1),
+                      (-1, -1), (1, 1), (-1, 1), (1, -1)]
+        max_count = 0
+        for dr, dc in directions:
+            count = 1
+            for d in [1, -1]:
+                for step in range(1, 5):
+                    nr = r + dr * step * d
+                    nc = c + dc * step * d
+                    if 0 <= nr < 10 and 0 <= nc < 10:
+                        if board[nr][nc] == my_color:
+                            count += 1
+                        else:
+                            break
+                    else:
+                        break
+            max_count = max(max_count, count)
+        return max_count if max_count >= 2 else 0
 
-        if not scored:
-            return random.choice(actions)
+    def _block_opponent_potential_line_score(self, board, r, c, opp_color):
+        directions = [(-1, 0), (1, 0), (0, -1), (0, 1),
+                      (-1, -1), (1, 1), (-1, 1), (1, -1)]
+        max_count = 0
+        for dr, dc in directions:
+            count = 0
+            for d in [1, -1]:
+                for step in range(1, 5):
+                    nr = r + dr * step * d
+                    nc = c + dc * step * d
+                    if 0 <= nr < 10 and 0 <= nc < 10:
+                        if board[nr][nc] == opp_color:
+                            count += 1
+                        elif board[nr][nc] == EMPTY:
+                            continue
+                        else:
+                            break
+                    else:
+                        break
+            max_count = max(max_count, count)
+        return max_count
 
-        max_score = max(score for score, _ in scored)
-        best_actions = [action for score, action in scored if score == max_score]
-        
-        return random.choice(best_actions)
-    
     def _is_part_of_opponent_line(self, board, r, c, opp_color):
         directions = [(-1, 0), (1, 0), (0, -1), (0, 1),
-                    (-1, -1), (1, 1), (-1, 1), (1, -1)]
+                      (-1, -1), (1, 1), (-1, 1), (1, -1)]
         for dr, dc in directions:
-            count = 1  # include this position
+            count = 1
             for d in [1, -1]:
                 for step in range(1, 5):
                     nr = r + dr * step * d
@@ -149,7 +177,178 @@ class myAgent(Agent):
                 return True
         return False
 
+    def SelectAction(self, actions, game_state):
+        scored = []
+        for action in actions:
+            score = self.heuristic(game_state, action)
+            tie_breaker = self._secondary_score(action)
+            scored.append((score, tie_breaker, action))
 
+        if not scored:
+            return random.choice(actions)
+
+        scored.sort(key=lambda x: (-x[0], -x[1]))
+        return scored[0][2]
+
+    def _secondary_score(self, action):
+        if action["type"] != "place" or action["coords"] is None:
+            return 0
+        r, c = action["coords"]
+        return max(5 - (abs(r - 4.5) + abs(c - 4.5)), 0)
+    
+
+# from template import Agent
+# from Sequence.sequence_model import SequenceGameRule
+# from Sequence.sequence_model import SequenceState
+# from Sequence.sequence_utils import EMPTY
+# from Sequence.sequence_model import COORDS
+# import random
+# import time
+# import heapq
+# import copy
+
+# heart_coords = [(4, 4), (4, 5), (5, 4), (5, 5)]
+# corner_coords = [(0, 0), (0, 9), (9, 0), (9, 9)]
+# class myAgent(Agent):
+#     def __init__(self, _id):
+#         super().__init__(_id)
+#         self.id = _id
+#         self.rule = SequenceGameRule(2)
+#         self.max_time = 0.9
+#         # self.branching_limit = 30  # maximum to expand 10 next actions 
+    
+#     # Greedy
+#     def heuristic(self, game_state, action):
+#         plr_state = game_state.agents[self.id]
+#         board = game_state.board.chips
+#         my_color = plr_state.colour
+#         opp_color = plr_state.opp_colour
+#         # Rule-based shortcut — try forming sequence immediately
+#         try:
+#             simulated = copy.deepcopy(game_state)
+#             simulated = self.rule.generateSuccessor(simulated, action, self.id)
+#             temp_board = simulated.board.chips
+#             # top priority for Heart of Board
+#             if all(temp_board[y][x] == my_color for y, x in heart_coords):
+#                 return 1000
+            
+#             # second priority for forming a sequence
+#             plr_sim = simulated.agents[self.id]
+#             if action["type"] == "place" and action["coords"] is not None:
+#                 seq_info, _ = self.rule.checkSeq(temp_board, plr_sim, action["coords"])
+#                 if seq_info and seq_info["num_seq"] > 0:
+#                     if any(coord in corner_coords for coord in seq_info.get("sequence", [])):
+#                         return 110  # use corner to form a sequence
+#                     return 999
+                
+#         except Exception as e:
+#             print(f"[rule-based shortcut error] {e}")
+#         score = 0
+
+#         if action["type"] == "place":
+#             r, c = action["coords"]
+
+#             # form sequence
+#             seq_info, _ = self.rule.checkSeq(board, plr_state, (r, c))
+#             if seq_info and seq_info["num_seq"] > 0:
+#                 return 99
+
+#             # take Heart of the Board
+#             if (r, c) in heart_coords:
+#                 temp_board = [row[:] for row in board]
+#                 temp_board[r][c] = my_color
+#                 if all(temp_board[y][x] == my_color for y, x in heart_coords):
+#                     return 100
+#                 score += 20
+
+#             # surrounding my chips
+#             for dr in [-1, 0, 1]:
+#                 for dc in [-1, 0, 1]:
+#                     nr, nc = r + dr, c + dc
+#                     if 0 <= nr < 10 and 0 <= nc < 10:
+#                         if board[nr][nc] == my_color:
+#                             score += 1
+
+#             # board of heart priority
+#             score += max(5 - (abs(r - 4.5) + abs(c - 4.5)), 0)
+
+#         elif action["type"] == "remove":
+#             r, c = action["coords"]
+#             if board[r][c] != opp_color:
+#                 return 0  # not remove 
+
+#             # break potential sequence
+#             if self._is_part_of_opponent_line(board, r, c, opp_color):
+#                 score += 60
+
+#             # break Heart of Board
+#             if (r, c) in heart_coords:
+#                 opp_heart = sum(1 for y, x in heart_coords if board[y][x] == opp_color)
+#                 if opp_heart >= 3:
+#                     return 90  # remove Heart of Board immediately
+#                 score += 30
+
+#             # centre preference
+#             score += max(5 - (abs(r - 4.5) + abs(c - 4.5)), 0)
+
+
+#         elif action["type"] == "trade":
+#             my_hand = game_state.agents[self.id].hand
+#             board = game_state.board.chips
+
+#             dead_count = 0
+#             for card in my_hand:
+#                 coords = COORDS.get(card, [])
+#                 if not coords or all(board[r][c] != EMPTY for r, c in coords):
+#                     dead_count += 1
+
+#             if dead_count >= 2:
+#                 return 40  # more than 2 dead cards 
+#             elif dead_count == 1:
+#                 return 15  # one dead card
+#             else:
+#                 return 1  # no dead card, no need to trade
+#         return score
+    
+#     def SelectAction(self, actions, game_state):
+#         # K = 15
+#         # limited_actions = actions[:K]  # take first K actions only
+#         scored = []
+
+#         # only considers first K actions
+#         for action in actions:  
+#             score = self.heuristic(game_state, action)
+#             scored.append((score, action)) 
+
+#         if not scored:
+#             return random.choice(actions)
+
+#         max_score = max(score for score, _ in scored)
+#         best_actions = [action for score, action in scored if score == max_score]
+        
+#         return random.choice(best_actions)
+    
+#     def _is_part_of_opponent_line(self, board, r, c, opp_color):
+#         directions = [(-1, 0), (1, 0), (0, -1), (0, 1),
+#                     (-1, -1), (1, 1), (-1, 1), (1, -1)]
+#         for dr, dc in directions:
+#             count = 1  # include this position
+#             for d in [1, -1]:
+#                 for step in range(1, 5):
+#                     nr = r + dr * step * d
+#                     nc = c + dc * step * d
+#                     if 0 <= nr < 10 and 0 <= nc < 10:
+#                         if board[nr][nc] == opp_color:
+#                             count += 1
+#                         else:
+#                             break
+#                     else:
+#                         break
+#             if count >= 3:
+#                 return True
+#         return False
+
+#————————————————————————————————————————————————————————————————————————————————————————————#
     # def heuristic(self, game_state, action):
     #     start = time.time()
     #     print(f"[heuristic] Start evaluating {action}")
@@ -341,53 +540,8 @@ class myAgent(Agent):
     #         return score
         
     #     return score
-    
-    ## real BFS
-    # def SelectAction(self, actions, game_state):
-    #     start_time = time.time()
-    #     best_action = None
-    #     best_score = float('-inf')
-    #     max_depth = 3
-    #     count = 0
-    #     frontier = []
 
-    #     for action in actions[:self.branching_limit]:
-    #         try:
-    #             successor = self.rule.generateSuccessor(game_state, action, self.id)
-    #             score = self.heuristic(successor, action)
-    #             heapq.heappush(frontier, (-score, 1, count, successor, [action]))
-    #             count += 1
-    #         except Exception as e:
-    #             print(f"[initial action error] {e}")
-    #             continue
-
-    #     while frontier and time.time() - start_time < self.max_time:
-    #         neg_score, depth, _, state, action_seq = heapq.heappop(frontier)
-    #         first_action = action_seq[0]
-
-    #         if depth == max_depth:
-    #             if -neg_score > best_score:
-    #                 best_score = -neg_score
-    #                 best_action = first_action
-    #             continue
-
-    #         try:
-    #             next_actions = self.rule.getLegalActions(state, self.id)
-    #         except:
-    #             continue
-
-    #         for next_action in next_actions[:self.branching_limit]:
-    #             try:
-    #                 new_state = self.rule.generateSuccessor(state, next_action, self.id)
-    #                 new_score = self.heuristic(new_state, next_action)
-    #                 heapq.heappush(frontier, (-(new_score), depth + 1, count, new_state, action_seq + [next_action]))
-    #                 count += 1
-    #             except Exception as e:
-    #                 print(f"[expanding action error] {e}")
-    #                 continue
-
-    #     return best_action if best_action else random.choice(actions)
-
+#————————————————————————————————————————————————————————————————————————————————————————————————#
     
     
     # # fake BFS
@@ -432,5 +586,5 @@ class myAgent(Agent):
     #     return best_action if best_action else random.choice(actions)
 
 
-    
+    # ————————————————————————————————————————————————————————————————————————————————————————————————#
     
