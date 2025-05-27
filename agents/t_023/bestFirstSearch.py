@@ -197,6 +197,10 @@ class myAgent(Agent):
         return max(5 - (abs(r - 4.5) + abs(c - 4.5)), 0)
     
 
+
+#——————————————————————————————————————————————————————————————————————————————————————————#
+
+
 # from template import Agent
 # from Sequence.sequence_model import SequenceGameRule
 # from Sequence.sequence_model import SequenceState

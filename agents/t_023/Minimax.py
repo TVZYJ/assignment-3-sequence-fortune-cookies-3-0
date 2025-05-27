@@ -28,6 +28,18 @@ class myAgent(Agent):
         return tuple(tuple(row) for row in state.board.chips)
 
     def SelectAction(self, actions, game_state):
+
+        if sum(cell != EMPTY for row in game_state.board.chips for cell in row) <= 10:
+            best_action = None
+            best_score = float('-inf')
+            for a in actions:
+                score = self.evaluate_action(a, game_state)
+                if score > best_score:
+                    best_score = score
+                    best_action = a
+            return best_action
+
+
         turn_start = time.time()
         center_positions = {(4,4), (4,5), (5,4), (5,5)}
         # 0) Dead-card trades: find cards you can never play and trade them
