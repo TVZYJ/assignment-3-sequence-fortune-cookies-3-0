@@ -3,11 +3,11 @@ import time
 from Sequence.sequence_model import SequenceGameRule as GameRule
 from Sequence.sequence_model import COORDS
 from Sequence.sequence_utils import EMPTY
-import random
-import math
 
 heart_coords = [(4, 4), (4, 5), (5, 4), (5, 5)]
 corner_coords = [(0, 0), (0, 9), (9, 0), (9, 9)]
+directions = [(1,0), (0,1), (1,1), (1,-1)]
+js = ['jd', 'jc', 'jh', 'js']
 
 class myAgent(Agent):
     def __init__(self, _id):
@@ -162,7 +162,7 @@ class myAgent(Agent):
         threat_directions = []
         total_threat_value = 0
         
-        for dr, dc in [(1,0), (0,1), (1,1), (1,-1)]:
+        for dr, dc in directions:
             line_length = self._count_line_length(board, r, c, dr, dc, colour)
             
             if line_length >= 5:
@@ -247,10 +247,10 @@ class myAgent(Agent):
         if center_domination:
             return center_domination
         
-        # # 6. Optimize dead cards and resources
-        # resource_optimization = self._optimize_super_resources(actions, game_state)
-        # if resource_optimization:
-        #     return resource_optimization
+        # 6. Optimize dead cards and resources
+        resource_optimization = self._optimize_super_resources(actions, game_state)
+        if resource_optimization:
+            return resource_optimization
         
         # 7. Ultimate Tactical Choice
         return self._select_ultimate_tactical_move(actions, game_state)
@@ -343,7 +343,7 @@ class myAgent(Agent):
         medium_threats = 0
         threat_directions = []
         
-        for dr, dc in [(1,0), (0,1), (1,1), (1,-1)]:
+        for dr, dc in directions:
             line_length = self._count_line_length(board, r, c, dr, dc, colour)
             
             if line_length >= 4:
@@ -421,24 +421,24 @@ class myAgent(Agent):
         
         return None
     
-    # # Optimize super resources
-    # def _optimize_super_resources(self, actions, game_state):
-    #     board = game_state.board.chips
+    # Optimize super resources
+    def _optimize_super_resources(self, actions, game_state):
+        board = game_state.board.chips
         
-    #     for action in actions:
-    #         if action.get('type') == 'trade':
-    #             play_card = action.get('play_card')
-    #             draft_card = action.get('draft_card')
+        for action in actions:
+            if action.get('type') == 'trade':
+                play_card = action.get('play_card')
+                draft_card = action.get('draft_card')
                 
-    #             if self._is_dead_card(play_card, board):
-    #                 # Get Jack first
-    #                 if draft_card in ['jd', 'jc', 'jh', 'js']:
-    #                     return action
-    #                 # Or get a super high-value card
-    #                 elif self._calculate_super_card_value(draft_card, board) > 2000:
-    #                     return action
+                if self._is_dead_card(play_card, board):
+                    # Get Jack first
+                    if draft_card in js:
+                        return action
+                    # Or get a super high-value card
+                    elif self._calculate_super_card_value(draft_card, board) > 2000:
+                        return action
         
-    #     return None
+        return None
     
     # Choose the ultimate move
     def _select_ultimate_tactical_move(self, actions, game_state):
@@ -453,6 +453,14 @@ class myAgent(Agent):
                 best_action = action
         
         return best_action
+    
+    # Check if it is a dead card
+    def _is_dead_card(self, card, board):
+        if card in js:
+            return False
+        
+        positions = COORDS.get(card, [])
+        return all(board[r][c] != EMPTY for r, c in positions)
     
     # evaluate moves
     def _evaluate_super_tactical_action(self, action, game_state):
@@ -506,228 +514,91 @@ class myAgent(Agent):
                 score += self.super_tactical_weights['endgame_acceleration']
             
         # —————————————————————————————————————————Remove——————————————————————————————————————————— #
-        # elif action_type == 'remove':
-        #     r, c = action['coords']
+        elif action_type == 'remove':
+            r, c = action['coords']
             
-        #     # Super Destructive Value
-        #     if self._is_super_critical_removal(board, r, c, opp_colour):
-        #         score += self.super_tactical_weights['opponent_disruption'] * 2
+            # Super Destructive Value
+            if self._is_super_critical_removal(board, r, c, opp_colour):
+                score += self.super_tactical_weights['opponent_disruption'] * 2
         
         # —————————————————————————————————————————Trade——————————————————————————————————————————— #
-        # elif action_type == 'trade':
-        #     # Super Transaction Value
-        #     trade_value = self._calculate_super_trade_value(action, game_state)
-        #     score += trade_value
+        elif action_type == 'trade':
+            # Super Transaction Value
+            trade_value = self._calculate_super_trade_value(action, game_state)
+            score += trade_value
         
         return score
 
-
-    # def heuristic(self, game_state, action):
-    #     plr_state = game_state.agents[self.id]
-    #     board = game_state.board.chips
-    #     my_color = plr_state.colour
-    #     opp_color = plr_state.opp_colour
-
-    #     score = 0
-
-    #     if action["type"] == "place":
-    #         r, c = action["coords"]
-
-    #         # Enhanced base location value
-    #         base_value = self.enhanced_position_matrix.get((r, c), 0)
-    #         score += base_value * self.aggression_multiplier
-
-    #         # handle two-eyed Jack (jc, jd)
-    #         play_card = action.get("play_card")
-    #         if play_card in ['jd', 'jc']:
-    #             if (r, c) in heart_coords:
-    #                 return 950
-    #             opp_threat = self._block_opponent_potential_line_score(board, r, c, opp_color)
-    #             if opp_threat >= 4:
-    #                 return 940
-    #             my_potential = self._potential_line_score(board, r, c, my_color)
-    #             if my_potential >= 4:
-    #                 return 930
-    #             # fallback to normal score below if none of the above match
-
-    #         if (r, c) in heart_coords:
-    #             try:
-    #                 simulated = copy.deepcopy(game_state)
-    #                 simulated = self.rule.generateSuccessor(simulated, action, self.id)
-    #                 temp_board = simulated.board.chips
-    #                 if all(temp_board[y][x] == my_color for y, x in heart_coords):
-    #                     return 1000
-    #             except:
-    #                 pass
-
-    #         seq_info, _ = self.rule.checkSeq(board, plr_state, (r, c))
-    #         if seq_info and seq_info["num_seq"] > 0:
-    #             if any(coord in corner_coords for coord in seq_info.get("sequence", [])):
-    #                 return 110
-    #             return 999
-
-    #         if (r, c) in heart_coords:
-    #             temp_board = [row[:] for row in board]
-    #             temp_board[r][c] = my_color
-    #             if all(temp_board[y][x] == my_color for y, x in heart_coords):
-    #                 return 100
-    #             score += 20
-
-    #         for dr in [-1, 0, 1]:
-    #             for dc in [-1, 0, 1]:
-    #                 nr, nc = r + dr, c + dc
-    #                 if 0 <= nr < 10 and 0 <= nc < 10:
-    #                     if board[nr][nc] == my_color:
-    #                         score += 1
-
-    #         score += max(5 - (abs(r - 4.5) + abs(c - 4.5)), 0)
-    #         score += self._potential_line_score(board, r, c, my_color) * 10
-
-    #         opp_threat = self._block_opponent_potential_line_score(board, r, c, opp_color)
-    #         if opp_threat >= 4:
-    #             score += 50
-    #         elif opp_threat == 3:
-    #             score += 25
-    #         elif opp_threat == 2:
-    #             score += 10
-
-    #     elif action["type"] == "remove":
-    #         r, c = action["coords"]
-    #         if board[r][c] != opp_color:
-    #             return 0
-
-    #         if self._is_part_of_opponent_line(board, r, c, opp_color):
-    #             score += 60
-
-    #         if (r, c) in heart_coords:
-    #             opp_heart = sum(1 for y, x in heart_coords if board[y][x] == opp_color)
-    #             if opp_heart >= 3:
-    #                 return 90
-    #             score += 30
-
-    #         score += max(5 - (abs(r - 4.5) + abs(c - 4.5)), 0)
-
-    #     elif action["type"] == "trade":
-    #         my_hand = plr_state.hand
-    #         dead_count = 0
-    #         for card in my_hand:
-    #             coords = COORDS.get(card, [])
-    #             if not coords or all(board[r][c] != EMPTY for r, c in coords):
-    #                 dead_count += 1
-
-    #         if dead_count >= 2:
-    #             return 40
-    #         elif dead_count == 1:
-    #             return 15
-    #         else:
-    #             return 1
-
-    #     return score
-
-    # def _potential_line_score(self, board, r, c, my_color):
-    #     directions = [(-1, 0), (1, 0), (0, -1), (0, 1),
-    #                   (-1, -1), (1, 1), (-1, 1), (1, -1)]
-    #     max_count = 0
-    #     for dr, dc in directions:
-    #         count = 1
-    #         for d in [1, -1]:
-    #             for step in range(1, 5):
-    #                 nr = r + dr * step * d
-    #                 nc = c + dc * step * d
-    #                 if 0 <= nr < 10 and 0 <= nc < 10:
-    #                     if board[nr][nc] == my_color:
-    #                         count += 1
-    #                     else:
-    #                         break
-    #                 else:
-    #                     break
-    #         max_count = max(max_count, count)
-    #     return max_count if max_count >= 2 else 0
-
-    # def _block_opponent_potential_line_score(self, board, r, c, opp_color):
-    #     directions = [(-1, 0), (1, 0), (0, -1), (0, 1),
-    #                   (-1, -1), (1, 1), (-1, 1), (1, -1)]
-    #     max_count = 0
-    #     for dr, dc in directions:
-    #         count = 0
-    #         for d in [1, -1]:
-    #             for step in range(1, 5):
-    #                 nr = r + dr * step * d
-    #                 nc = c + dc * step * d
-    #                 if 0 <= nr < 10 and 0 <= nc < 10:
-    #                     if board[nr][nc] == opp_color:
-    #                         count += 1
-    #                     elif board[nr][nc] == EMPTY:
-    #                         continue
-    #                     else:
-    #                         break
-    #                 else:
-    #                     break
-    #         max_count = max(max_count, count)
-    #     return max_count
-
-    # def _is_part_of_opponent_line(self, board, r, c, opp_color):
-    #     directions = [(-1, 0), (1, 0), (0, -1), (0, 1),
-    #                   (-1, -1), (1, 1), (-1, 1), (1, -1)]
-    #     for dr, dc in directions:
-    #         count = 1
-    #         for d in [1, -1]:
-    #             for step in range(1, 5):
-    #                 nr = r + dr * step * d
-    #                 nc = c + dc * step * d
-    #                 if 0 <= nr < 10 and 0 <= nc < 10:
-    #                     if board[nr][nc] == opp_color:
-    #                         count += 1
-    #                     else:
-    #                         break
-    #                 else:
-    #                     break
-    #         if count >= 3:
-    #             return True
-    #     return False
-
-    # def SelectAction(self, actions, game_state):
-    #     scored = []
-    #     for action in actions:
-    #         score = self.heuristic(game_state, action)
-    #         tie_breaker = self._secondary_score(action)
-    #         scored.append((score, tie_breaker, action))
-
-    #     if not scored:
-    #         return random.choice(actions)
-
-    #     scored.sort(key=lambda x: (-x[0], -x[1]))
-    #     return scored[0][2]
-
-    # def _secondary_score(self, action):
-    #     if action["type"] != "place" or action["coords"] is None:
-    #         return 0
-    #     r, c = action["coords"]
-    #     return max(5 - (abs(r - 4.5) + abs(c - 4.5)), 0)
-
-
-
-
-    
-    # # Calculate the value of the Super Card
-    # def _calculate_super_card_value(self, card, board):
-    #         """计算超级牌价值"""
-    #         if card in ['jd', 'jc', 'jh', 'js']:
-    #             return 5000
+    # Calculate the value of the Super Card
+    def _calculate_super_card_value(self, card, board):
+            if card in js:
+                return 5000
             
-    #         positions = COORDS.get(card, [])
-    #         total_value = 0
+            positions = COORDS.get(card, [])
+            total_value = 0
             
-    #         for r, c in positions:
-    #             if board[r][c] == EMPTY:
-    #                 # Enhanced location value
-    #                 total_value += self.enhanced_position_matrix.get((r, c), 0)
+            for r, c in positions:
+                if board[r][c] == EMPTY:
+                    # Enhanced location value
+                    total_value += self.enhanced_position_matrix.get((r, c), 0)
                     
-    #                 # Threat Potential Value
-    #                 threat_potential = self.my_super_threat_map.get((r, c), 0)
-    #                 total_value += threat_potential * 500
+                    # Threat Potential Value
+                    threat_potential = self.my_super_threat_map.get((r, c), 0)
+                    total_value += threat_potential * 500
             
-    #         return total_value
+            return total_value
+    
+    # Check whether it is a super critical remove 
+    def _is_super_critical_removal(self, board, r, c, opp_colour):
+        if board[r][c] != opp_colour:
+            return False
+        
+        # Check the impact after remove
+        original = board[r][c]
+        board[r][c] = EMPTY
+        
+        impact = 0
+        for dr, dc in directions:
+            line_impact = self._calculate_line_disruption_impact(board, r, c, dr, dc, opp_colour)
+            impact += line_impact
+        
+        board[r][c] = original
+        return impact >= 5  # more threshold
+    
+    # Calculate the impact of connection failure
+    def _calculate_line_disruption_impact(self, board, r, c, dr, dc, colour):
+        forward = 0
+        for i in range(1, 5):
+            nr, nc = r + dr * i, c + dc * i
+            if 0 <= nr < 10 and 0 <= nc < 10 and board[nr][nc] == colour:
+                forward += 1
+            else:
+                break
+        
+        backward = 0
+        for i in range(1, 5):
+            nr, nc = r - dr * i, c - dc * i
+            if 0 <= nr < 10 and 0 <= nc < 10 and board[nr][nc] == colour:
+                backward += 1
+            else:
+                break
+        
+        total_length = forward + backward
+        return total_length if total_length >= 2 else 0
+    
+    # Calculate the supertransaction value
+    def _calculate_super_trade_value(self, action, game_state):
+        play_card = action.get('play_card')
+        draft_card = action.get('draft_card')
+        board = game_state.board.chips
+        
+        if self._is_dead_card(play_card, board):
+            return 5000  # Trade dead cards with extremely high value
+        
+        draft_value = self._calculate_super_card_value(draft_card, board)
+        play_value = self._calculate_super_card_value(play_card, board)
+        
+        return draft_value - play_value
 
     # Calculate the length of the connecting lines
     def _count_line_length(self, board, r, c, dr, dc, colour):
