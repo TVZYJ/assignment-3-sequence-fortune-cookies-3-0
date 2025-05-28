@@ -59,7 +59,11 @@ class myAgent(Agent):
         if critical_block:
             return critical_block
     
-        
+        # trade dead card
+        dead_trade = self._handle_dead_cards(game_state, actions)
+        if dead_trade:
+            return dead_trade
+
         # use enhanced Minimax
         return self._enhanced_minimax_search(game_state, actions, turn_start)
     
@@ -116,8 +120,30 @@ class myAgent(Agent):
                 r, c = action['coords']
                 if self._blocks_opponent_win(board, r, c, opp_colour):
                     return action
+            elif action.get('type') == 'remove':
+                r, c = action['coords']
+                if self._is_critical_removal(board, r, c, opp_colour):
+                    return action
 
         return None
+    
+    # check for dead card and draft cards
+    def _handle_dead_cards(self, game_state, actions):
+
+        board = game_state.board.chips
+        
+        for action in actions:
+            if action.get('type') == 'trade':
+                play_card = action.get('play_card')
+                draft_card = action.get('draft_card')
+                
+                if self._is_dead_card(play_card, board):
+                    if draft_card in ['jd', 'jc', 'jh', 'js']:
+                        return action
+                
+        return None
+
+
     
     # check if this action block opponent from winning or form sequence
     def _blocks_opponent_win(self, board, r, c, opp_colour):
