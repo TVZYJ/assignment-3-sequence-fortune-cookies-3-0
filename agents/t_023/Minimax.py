@@ -127,6 +127,17 @@ class myAgent(Agent):
 
         return None
     
+    def _is_critical_removal(self, board, r, c, opp_colour):
+
+        if board[r][c] != opp_colour:
+            return False
+        
+        for dr, dc in [(1,0), (0,1), (1,1), (1,-1)]:
+            if self._count_line_length(board, r, c, dr, dc, opp_colour) >= 4:
+                return True
+        
+        return False
+    
     # check for dead card and draft cards
     def _handle_dead_cards(self, game_state, actions):
 
@@ -312,6 +323,10 @@ class myAgent(Agent):
             if (r, c) in centers:
                 score += self.weights['center']
             
+            # create threats to opponent agent
+            threats = self._calculate_threats_created(r, c, board, my_colour)
+            score += threats * self.weights['threat']
+            
             # block opponent
             blocking = self._calculate_blocking_value(r, c, board, opp_colour)
             score += blocking * self.weights['blocking']
@@ -401,7 +416,22 @@ class myAgent(Agent):
                     board[r][c] = EMPTY
         
         return threats
+    
+    def _calculate_threats_created(self, r, c, board, colour):
+        threats = 0
+        
+        board[r][c] = colour
+        
+        for dr, dc in [(1,0), (0,1), (1,1), (1,-1)]:
+            line_length = self._count_line_length(board, r, c, dr, dc, colour)
+            if line_length >= 4:
+                threats += 3
+            elif line_length >= 3:
+                threats += 1  
 
+        board[r][c] = EMPTY
+        
+        return threats
  
     def _calculate_sequence_potential(self, r, c, board, colour):
         potential = 0
@@ -424,8 +454,7 @@ class myAgent(Agent):
                         break
                 
                 if count >= 2 and empties <= 3:
-                    potential += count * count  # 非线性奖励
-        
+                    potential += count * count 
         return potential
 
     
