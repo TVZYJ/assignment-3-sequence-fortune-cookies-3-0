@@ -186,7 +186,41 @@ class myAgent(Agent):
         positions = COORDS.get(card, [])
         return all(board[r][c] != EMPTY for r, c in positions)
     
+     
+    def _is_useful_card(self, card, board):
+        if card in ['jd', 'jc', 'jh', 'js']:
+            return True
+        
+        positions = COORDS.get(card, [])
+        available_positions = sum(1 for r, c in positions if board[r][c] == EMPTY)
+        
+        value = 0
+        centers = [(4,4), (4,5), (5,4), (5,5)]
+        
+        for r, c in positions:
+            if board[r][c] == EMPTY:
+                if (r, c) in centers:
+                    value += 3
+                elif self._is_strategic_position(r, c, board):
+                    value += 1
+        
+        return available_positions > 0 and value > 0
+    
+    def _is_strategic_position(self, r, c, board):
 
+        center_distance = min(abs(r-4.5) + abs(c-4.5), 8)
+        if center_distance <= 3:
+            return True
+
+        my_colour = self.rule.agents[self.id].colour if hasattr(self.rule, 'agents') else None
+        if my_colour:
+            for dr, dc in [(-1,-1), (-1,0), (-1,1), (0,-1), (0,1), (1,-1), (1,0), (1,1)]:
+                nr, nc = r + dr, c + dc
+                if 0 <= nr < 10 and 0 <= nc < 10 and board[nr][nc] == my_colour:
+                    return True
+        
+        return False
+    
     def _enhanced_minimax_search(self, game_state, actions, turn_start):
         # quick evaluat all actions and avoid timeout
         action_scores = []
@@ -331,6 +365,10 @@ class myAgent(Agent):
             blocking = self._calculate_blocking_value(r, c, board, opp_colour)
             score += blocking * self.weights['blocking']
             
+            # position value
+            position_value = self._calculate_position_value(r, c, board)
+            score += position_value * self.weights['position']
+            
         elif action.get('type') == 'remove':
             r, c = action['coords']
             removal_value = self._calculate_removal_value(r, c, board, opp_colour)
@@ -366,8 +404,41 @@ class myAgent(Agent):
         threat_score = self._evaluate_threats(state.board.chips, my_agent.colour, opp_agent.colour)
         score += threat_score * self.weights['threat']
         
+        # position control
+        position_score = self._evaluate_position_control(state.board.chips, my_agent.colour, opp_agent.colour)
+        score += position_score * self.weights['position']
+        
+        
         self.eval_cache[board_hash] = score
         return score
+    
+    def _evaluate_position_control(self, board, my_colour, opp_colour):
+        score = 0
+        
+        for r in range(10):
+            for c in range(10):
+                if board[r][c] == my_colour:
+                    position_importance = self._get_position_importance(r, c)
+                    score += position_importance
+                elif board[r][c] == opp_colour:
+                    position_importance = self._get_position_importance(r, c)
+                    score -= position_importance
+        
+        return score
+    
+    def _get_position_importance(self, r, c):
+        centers = [(4,4), (4,5), (5,4), (5,5)]
+        
+        if (r, c) in centers:
+            return 10
+
+        center_distance = min(abs(r-4.5) + abs(c-4.5), 8)
+        importance = max(1, 8 - center_distance)
+
+        if r in [0, 9] or c in [0, 9]:
+            importance += 2
+        
+        return importance
     
     def _evaluate_center_control(self, board, my_colour, opp_colour):
         centers = [(4,4), (4,5), (5,4), (5,5)]
@@ -474,6 +545,15 @@ class myAgent(Agent):
         
         return blocking_value
     
+    def _calculate_position_value(self, r, c, board):
+        value = self._get_position_importance(r, c)
+        connections = 0
+        for dr, dc in [(-1,-1), (-1,0), (-1,1), (0,-1), (0,1), (1,-1), (1,0), (1,1)]:
+            nr, nc = r + dr, c + dc
+            if 0 <= nr < 10 and 0 <= nc < 10 and board[nr][nc] != EMPTY:
+                connections += 1
+        
+        return value + connections * 2
     
     def _calculate_removal_value(self, r, c, board, opp_colour):
         if board[r][c] != opp_colour:
@@ -510,6 +590,9 @@ class myAgent(Agent):
         # bonus for dead card trade
         if self._is_dead_card(play_card, board):
             value += 15
+        # bonus for useful card
+        if self._is_useful_card(draft_card, board):
+            value += 10
         
         return value
     
@@ -558,7 +641,6 @@ class myAgent(Agent):
             
             scored_actions.append((action, score))
         
-        # 按分数排序
         scored_actions.sort(key=lambda x: x[1], reverse=True)
         
         return [action for action, _ in scored_actions]
