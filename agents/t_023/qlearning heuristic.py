@@ -8,41 +8,42 @@ from Sequence.sequence_model import SequenceGameRule as GameRule, COORDS
 from Sequence.sequence_utils import EMPTY
 
 class myAgent(Agent):
-    """Agent with tabular Q-learning plus fast heuristic fallback."""
+    """Agent with tabular Q-learning and heuristic fallback."""
     def __init__(self, _id):
         super().__init__(_id)
         self.id = _id
         self.rule = GameRule(2)
-        self.time_limit = 0.95
+        self.TIME_LIMIT = 0.95
 
-        # Q-Learning parameters
-        self.learning_rate   = 0.1
+        # Q-Learning hyperparameters
+        self.learning_rate = 0.1
         self.discount_factor = 0.95
-        self.epsilon         = 0.1
-        self.epsilon_decay   = 0.995
-        self.min_epsilon     = 0.01
+        self.epsilon = 0.1
+        self.epsilon_decay = 0.995
+        self.min_epsilon = 0.01
 
-        # Q-table and visitation counts
+        # Q-table and visitation statistics
         self.q_table = defaultdict(lambda: defaultdict(float))
         self.state_action_counts = defaultdict(lambda: defaultdict(int))
-        self.last_state  = None
+        self.last_state = None
         self.last_action = None
+        self.last_reward = 0
 
-        # Heuristic feature weights (for offline analysis or future hybrid use)
+        # Feature weights for heuristics
         self.feature_weights = {
             'sequence_potential': 100,
-            'center_control':     80,
-            'threat_creation':    90,
-            'threat_blocking':    95,
-            'position_value':     60,
-            'card_efficiency':    70,
-            'opponent_disruption':85
+            'center_control': 80,
+            'threat_creation': 90,
+            'threat_blocking': 95,
+            'position_value': 60,
+            'card_efficiency': 70,
+            'opponent_disruption': 85
         }
 
         self.model_file = "qlearning_model.pkl"
-        self._load_model()
+        self.load_model()
 
-    def _load_model(self):
+    def load_model(self):
         """Load Q-table, feature weights, and epsilon from disk if present."""
         if os.path.exists(self.model_file):
             try:
@@ -55,7 +56,7 @@ class myAgent(Agent):
             except:
                 print("Failed to load model, using defaults")
 
-    def _save_model(self):
+    def save_model(self):
         """Persist Q-table, feature weights, and epsilon to disk."""
         try:
             data = {
