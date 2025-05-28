@@ -4,19 +4,21 @@ from Sequence.sequence_model import SequenceGameRule as GameRule
 from Sequence.sequence_model import COORDS
 from Sequence.sequence_utils import EMPTY
 import random
+import math
 
 class myAgent(Agent):
     def __init__(self, _id):
         super().__init__(_id)
         self.id = _id
         self.rule = GameRule(2)
-        self.TIME_LIMIT = 0.9
-
+        self.TIME_LIMIT = 0.95
+        
         self.eval_cache = {}
         self.killer_moves = {}  # depth -> [killer1, killer2]
-        self.history_table = {} 
-        self.pv_table = {}  
+        self.history_table = {}  
+        self.pv_table = {} 
         
+        #adjust weights b ased on game phase
         self.weights = {
             'sequence': 2000,
             'center': 1500,
@@ -27,365 +29,500 @@ class myAgent(Agent):
             'mobility': 300,
             'tempo': 600
         }
-
+        
+        #set initial game phase
         self.game_phase = "opening"
 
+    def _get_board_hash(self, state):
+        return tuple(tuple(row) for row in state.board.chips)
+    
+    def _get_action_key(self, action):
+        return (
+            action.get('type'),
+            action.get('play_card'),
+            action.get('draft_card'),
+            action.get('coords')
+        ) 
+        
     def SelectAction(self, actions, game_state):
         turn_start = time.time()
+        
         self._update_game_phase(game_state)
+        
+        # check for immidiate win
+        for action in actions:
+            if self._is_winning_move(game_state, action):
+                return action
+        
+        # opponent detection
+        critical_block = self._find_critical_blocks(game_state, actions)
+        if critical_block:
+            return critical_block
+    
+        
+        # use enhanced Minimax
+        return self._enhanced_minimax_search(game_state, actions, turn_start)
+    
+    def _update_game_phase(self, game_state):
+        board = game_state.board.chips
+        total_chips = sum(1 for row in board for cell in row if cell != EMPTY)
+        
+        if total_chips < 20:
+            self.game_phase = "opening"
+            self.weights['center'] = 1800
+            self.weights['potential'] = 1000
+            self.weights['position'] = 600
+        elif total_chips < 60:
+            self.game_phase = "middle"
+            self.weights['threat'] = 1500
+            self.weights['blocking'] = 1200
+            self.weights['tempo'] = 800
+        else:
+            self.game_phase = "endgame"
+            self.weights['sequence'] = 2500
+            self.weights['threat'] = 1800
+            self.weights['blocking'] = 1500
 
-        # Immediate win/sequence
-        for a in actions:
-            if a.get('type') == 'place' and self.is_centre_win(game_state, a):
-                return a
-            elif a.get('type') == 'place' and self.is_sequence_move(game_state, a):
-                return a
+    # check if an action lead to center win or form sequence
+    def _is_winning_move(self, game_state, action):
+        if action.get('type') != 'place':
+            return False
+            
+        r, c = action.get('coords', (None, None))
+        if r is None:
+            return False
+            
+        # simulate the board
+        board_copy = [row.copy() for row in game_state.board.chips]
+        board_copy[r][c] = game_state.agents[self.id].colour
         
-        best_remove, best_score = None, float('-inf')
-        curr_threats = self._count_opponent_threats(game_state.board.chips,
-                                                   game_state.agents[1-self.id].colour)
-        curr_potential = self._count_opponent_potential_threats(game_state.board.chips,
-                                                               game_state.agents[1-self.id].colour)
-        for a in actions:
-            if a.get('type') == 'remove':
-                # simulate removal
-                board_copy = [row.copy() for row in game_state.board.chips]
-                r, c = a['coords']
-                board_copy[r][c] = EMPTY
-                after_threats = self._count_opponent_threats(board_copy,
-                                           game_state.agents[1-self.id].colour)
-                after_potential = self._count_opponent_potential_threats(board_copy,
-                                           game_state.agents[1-self.id].colour)
-                blocked_immediate = curr_threats - after_threats
-                blocked_potential = curr_potential - after_potential
-                score = blocked_immediate * 10 + blocked_potential
-                if score > best_score:
-                    best_score, best_remove = score, a
-        if best_remove:
-            return best_remove
+        # check for sequence
+        seq_info, _ = self.rule.checkSeq(board_copy, 
+                                        game_state.agents[self.id], 
+                                        (r, c))
         
-        # Heuristic caching
-        self.heuristic_scores.clear()
-        best_h_action, best_h_score = None, float('-inf')
-        for a in actions:
-            self.apply_action(game_state, a, self.id)
-            h = self.evaluate_action(a, game_state)
-            self.undo_action(game_state, a, self.id)
-            self.heuristic_scores[self._action_key(a)] = h
-            if h > best_h_score:
-                best_h_score, best_h_action = h, a
-        # Time and depth
+        # check for center win
+        centers = [(4,4), (4,5), (5,4), (5,5)]
+        center_win = all(board_copy[x][y] == game_state.agents[self.id].colour for x, y in centers)
+        
+        return (seq_info and seq_info.get('num_seq', 0) > 0) or center_win
+    
+    def _find_critical_blocks(self, game_state, actions):
+        opp_colour = game_state.agents[1-self.id].colour
+        board = game_state.board.chips
+        
+        for action in actions:
+            if action.get('type') == 'place':
+                r, c = action['coords']
+                if self._blocks_opponent_win(board, r, c, opp_colour):
+                    return action
+
+        return None
+    
+    # check if this action block opponent from winning or form sequence
+    def _blocks_opponent_win(self, board, r, c, opp_colour):
+
+        # simulate board
+        board_copy = [row.copy() for row in board]
+        board_copy[r][c] = opp_colour
+        
+        # check for sequence 
+        for dr, dc in [(1,0), (0,1), (1,1), (1,-1)]:
+            if self._count_line_length(board_copy, r, c, dr, dc, opp_colour) >= 5:
+                return True
+        
+        # check for center winning
+        centers = [(4,4), (4,5), (5,4), (5,5)]
+        if (r, c) in centers:
+            opp_centers = sum(1 for x, y in centers if board[x][y] == opp_colour)
+            if opp_centers >= 3:
+                return True
+        
+        return False
+    
+
+    # check if a card has no more positions on board
+    def _is_dead_card(self, card, board):
+        if card in ['jd', 'jc', 'jh', 'js']:
+            return False
+        
+        positions = COORDS.get(card, [])
+        return all(board[r][c] != EMPTY for r, c in positions)
+    
+
+    def _enhanced_minimax_search(self, game_state, actions, turn_start):
+        # quick evaluat all actions and avoid timeout
+        action_scores = []
+        for action in actions:
+            score = self._quick_evaluate(game_state, action)
+            action_scores.append((action, score))
+        
+        # reorder actions based on evaluate score
+        action_scores.sort(key=lambda x: x[1], reverse=True)
+        
+        # check for remaining time
         elapsed = time.time() - turn_start
         remaining = self.TIME_LIMIT - elapsed
+        
         if remaining < 0.1:
-            return best_h_action
-        if remaining > 0.6 * self.TIME_LIMIT:
+            return action_scores[0][0]
+        
+        if remaining > 0.8:
+            max_depth = 6
+        elif remaining > 0.6:
+            max_depth = 5
+        elif remaining > 0.4:
             max_depth = 4
-        elif remaining > 0.3 * self.TIME_LIMIT:
-            max_depth = 3
         else:
-            max_depth = 2
-        # Iterative deepening
-        best_move = best_h_action
-        for d in range(1, max_depth+1):
+            max_depth = 3
+        
+        
+        best_action = action_scores[0][0]
+        # independent deepening
+        for depth in range(1, max_depth + 1):
             if time.time() - turn_start > self.TIME_LIMIT - 0.05:
                 break
-            self.start_time = turn_start
-            mv = self._timed_minimax(game_state, d)
-            if mv:
-                best_move = mv
-                self.pv[d] = mv
-        return best_move
-    
-    def blocks_opponent_threat(self, game_state, action):
-        # count how many open-ended opponent sequences of length 4 exist right now
-        before = self._count_opponent_threats(game_state.board.chips,
-                                            game_state.agents[1-self.id].colour)
-        # simulate the removal
-        board_copy = [row.copy() for row in game_state.board.chips]
-        r, c = action['coords']
-        if action.get('type') == 'place':
-            board_copy[r][c] = game_state.agents[self.id].colour
-        elif action.get('type') == 'remove':
-            board_copy[r][c] = EMPTY
-
-        after = self._count_opponent_threats(board_copy,
-                                            game_state.agents[1-self.id].colour)
+                
+            try:
+                action = self._minimax_with_pruning(
+                    game_state, depth, float('-inf'), float('inf'), 
+                    True, turn_start, actions
+                )
+                if action:
+                    best_action = action
+                    self.pv_table[depth] = action
+            except TimeoutError:
+                break
         
-        # if we knocked out at least one threat, this removal is critical
-        return after < before
+        return best_action
     
-    def _count_opponent_potential_threats(self, board, opp_colour):
-        """Count windows where opponent has 3 chips and 2 empties (potential threats)."""
-        threats = 0
-        directions = [(1,0), (0,1), (1,1), (1,-1)]
-        N = 10
-        for dr, dc in directions:
-            for r in range(N):
-                for c in range(N):
-                    window = [(r + dr*i, c + dc*i) for i in range(5)]
-                    if any(not (0 <= x < N and 0 <= y < N) for x,y in window):
-                        continue
-                    vals = [board[x][y] for x,y in window]
-                    if vals.count(opp_colour) == 3 and vals.count(EMPTY) == 2:
-                        threats += 1
-        return threats
-    
-    def is_centre_win(self, game_state, action):
-        board = [row.copy() for row in game_state.board.chips]
-        r, c = action.get('coords', (None, None))
-        if r is None: return False
-        board[r][c] = game_state.agents[self.id].colour
-        centers = [(4,4),(4,5),(5,4),(5,5)]
-        return all(board[x][y] == game_state.agents[self.id].colour for x,y in centers)
+    def _minimax_with_pruning(self, state, depth, alpha, beta, maximizing, start_time, root_actions=None):
 
-    def is_sequence_move(self, game_state, action):
-        if action.get('type') != 'place' or 'coords' not in action:
-            return False
-        # coords and colour
-        r, c = action['coords']
-        colour = game_state.agents[self.id].colour
-
-        # 1) Copy the board and simulate the placement
-        board_copy = [row.copy() for row in game_state.board.chips]
-        board_copy[r][c] = colour
-
-        # 2) Ask the SAME GameRule you use elsewhere
-        seq_info, _ = self.rule.checkSeq(board_copy,
-                                         game_state.agents[self.id],
-                                         (r, c))
-
-        # 3) Return True only if it actually forms 1+ sequences
-        return bool(seq_info and seq_info.get('num_seq', 0) > 0)
-
-    def ensure_opponent_hand(self, state, opp_id):
-        agent = state.agents[opp_id]
-        cur_draft = list(state.board.draft)
-        # If we've already initialized the opponent's hand, update it based on draft changes
-        if hasattr(agent, 'hand') and agent.hand is not None:
-            if hasattr(self, 'prev_draft') and self.prev_draft is not None:
-                prev_set = set(self.prev_draft)
-                curr_set = set(cur_draft)
-                picked = list(prev_set - curr_set)
-                if picked:
-                    # Opponent picked this card from draft
-                    agent.hand.append(picked[0])
-            # store current draft for next comparison
-            self.prev_draft = cur_draft.copy()
-            return
-        # First-time initialization: approximate opponent hand
-        full_deck = [r + s for r in '23456789tjqka' for s in 'dchs']
-        used = [v for row in state.board.chips for v in row if v and v != 'jk']
-        used += state.deck.discards + cur_draft
-        remaining = [c for c in full_deck if c not in used]
-        if len(remaining) < 6:
-            remaining += cur_draft
-        agent.hand = random.sample(remaining, min(6, len(remaining)))
-        # initialize prev_draft
-        self.prev_draft = cur_draft.copy()
-
-    def _timed_minimax(self, root, depth):
-        def max_value(state, d, alpha, beta):
-            if time.time()-self.start_time>self.TIME_LIMIT or d==0 or self.rule.gameEnds():
-                return self._eval_state(state)
-            v = float('-inf')
-            children = self.rule.getLegalActions(state,self.id)
-            # PV and killer ordering
-            if d in self.killer_moves:
-                for km in self.killer_moves[d]:
-                    if km in children:
-                        children.remove(km)
-                        children.insert(0,km)
-            if d-1 in self.pv:
-                pv_move = self.pv[d-1]
-                if pv_move in children:
-                    children.remove(pv_move)
-                    children.insert(0,pv_move)
-            children.sort(key=lambda a:self.heuristic_scores.get(self._action_key(a),0),reverse=True)
-            for a in children:
-                if time.time()-self.start_time>self.TIME_LIMIT: break
-                self.apply_action(state,a,self.id)
-                t = min_value(state,d-1,alpha,beta)
-                self.undo_action(state,a,self.id)
-                if t>v: v,t=v,t
-                alpha = max(alpha,v)
-                if alpha>=beta:
-                    # record killer
-                    self.killer_moves.setdefault(d,[])
-                    if a not in self.killer_moves[d]:
-                        self.killer_moves[d].append(a)
-                        if len(self.killer_moves[d])>2:
-                            self.killer_moves[d].pop(0)
+        if time.time() - start_time > self.TIME_LIMIT - 0.05:
+            raise TimeoutError()
+        # return the evaluation score when depth = 0   
+        if depth == 0 or self.rule.gameEnds():
+            return self._evaluate_state(state)
+        
+        if maximizing:
+            if root_actions:  
+                best_action = None
+                best_value = float('-inf')
+                
+                sorted_actions = self._order_actions(root_actions, state, self.id)
+                
+                for action in sorted_actions:
+                    self._apply_action(state, action, self.id)
+                    value = self._minimax_with_pruning(state, depth-1, alpha, beta, False, start_time)
+                    self._undo_action(state, action, self.id)
+                    
+                    if value > best_value:
+                        best_value = value
+                        best_action = action
+                    
+                    alpha = max(alpha, value)
+                    if beta <= alpha:
+                        self._record_killer_move(depth, action)
+                        break
+                
+                return best_action
+            else:
+                max_eval = float('-inf')
+                actions = self.rule.getLegalActions(state, self.id)
+                actions = self._order_actions(actions, state, self.id)
+                
+                for action in actions:
+                    self._apply_action(state, action, self.id)
+                    eval = self._minimax_with_pruning(state, depth-1, alpha, beta, False, start_time)
+                    self._undo_action(state, action, self.id)
+                    
+                    max_eval = max(max_eval, eval)
+                    alpha = max(alpha, eval)
+                    
+                    if beta <= alpha:
+                        self._record_killer_move(depth, action)
+                        break
+                
+                return max_eval
+        else:
+            min_eval = float('inf')
+            opp_id = 1 - self.id
+            
+            self._ensure_opponent_hand(state, opp_id)
+            
+            actions = self.rule.getLegalActions(state, opp_id)
+            actions = self._order_actions(actions, state, opp_id)
+            
+            for action in actions:
+                self._apply_action(state, action, opp_id)
+                eval = self._minimax_with_pruning(state, depth-1, alpha, beta, True, start_time)
+                self._undo_action(state, action, opp_id)
+                
+                min_eval = min(min_eval, eval)
+                beta = min(beta, eval)
+                
+                if beta <= alpha:
+                    self._record_killer_move(depth, action)
                     break
-            return v
-
-        def min_value(state, d, alpha, beta):
-            if time.time()-self.start_time>self.TIME_LIMIT or d==0 or self.rule.gameEnds():
-                return self._eval_state(state)
-            v = float('inf')
-            opp = 1-self.id
-            self.ensure_opponent_hand(state,opp)
-            children = self.rule.getLegalActions(state,opp)
-            if d in self.killer_moves:
-                for km in self.killer_moves[d]:
-                    if km in children:
-                        children.remove(km)
-                        children.insert(0,km)
-            children.sort(key=lambda a:self.heuristic_scores.get(self._action_key(a),0))
-            for a in children:
-                if time.time()-self.start_time>self.TIME_LIMIT: break
-                self.apply_action(state,a,opp)
-                t = max_value(state,d-1,alpha,beta)
-                self.undo_action(state,a,opp)
-                if t<v: v,t=v,t
-                beta = min(beta,v)
-                if beta<=alpha:
-                    self.killer_moves.setdefault(d,[])
-                    if a not in self.killer_moves[d]:
-                        self.killer_moves[d].append(a)
-                        if len(self.killer_moves[d])>2:
-                            self.killer_moves[d].pop(0)
-                    break
-            return v
-
-        best_act,best_score = None,float('-inf')
-        children = self.rule.getLegalActions(root,self.id)
-        # PV/killer/root ordering
-        if 0 in self.pv and self.pv[0] in children:
-            children.remove(self.pv[0]); children.insert(0,self.pv[0])
-        for km in self.killer_moves.get(depth,[]):
-            if km in children:
-                children.remove(km); children.insert(0,km)
-        children.sort(key=lambda a:self.heuristic_scores.get(self._action_key(a),0),reverse=True)
-        for a in children:
-            if time.time()-self.start_time>self.TIME_LIMIT: break
-            self.apply_action(root,a,self.id)
-            s = min_value(root,depth-1,float('-inf'),float('inf'))
-            self.undo_action(root,a,self.id)
-            if s>best_score:
-                best_score,best_act=s,a
-        return best_act
+            
+            return min_eval
     
-    def _eval_state(self,state):
-        h = self._board_hash(state)
-        if h in self.eval_cache: return self.eval_cache[h]
-        board = state.board.chips
-        my,opp = state.agents[self.id],state.agents[1-self.id]
-        seq_score = (my.completed_seqs-opp.completed_seqs)*500
-        best_h = max(self.heuristic_scores.get(self._action_key(a),self.evaluate_action(a,state))
-                     for a in self.rule.getLegalActions(state,self.id))
-        centers = [(4,4),(4,5),(5,4),(5,5)]
-        center_diff = sum(board[r][c]==my.colour for r,c in centers)- \
-                      sum(board[r][c]==opp.colour for r,c in centers)
-        center_score = center_diff*800
-        opp_colour    = state.agents[1-self.id].colour
-        opp_threats   = self._count_opponent_threats(state.board.chips, opp_colour)
-        threat_score  = -opp_threats * 200
-        total = seq_score+best_h+center_score+threat_score
-        self.eval_cache[h]=total
-        return total
+    def _quick_evaluate(self, state, action):
 
-    def _count_opponent_threats(self, board, opp_colour):
-        threats = 0
-        directions = [(1,0), (0,1), (1,1), (1,-1)]
-        N = 10
-        for dr, dc in directions:
-            # for each cell as a potential start of a 5-long window
-            for r in range(N):
-                for c in range(N):
-                    # build the five positions
-                    seq = [(r + dr*i, c + dc*i) for i in range(5)]
-                    # check that all are on-board
-                    if any(not (0 <= x < N and 0 <= y < N) for x,y in seq):
-                        continue
-                    vals = [board[x][y] for x,y in seq]
-                    if vals.count(opp_colour) == 4 and vals.count(EMPTY) == 1:
-                        threats += 1
-        return threats
-    
-    def evaluate_action(self, action, game_state):
-        board = game_state.board.chips
-        myc = game_state.agents[self.id].colour
-        opc = game_state.agents[(self.id+1)%2].colour
-        typ = action.get('type')
-        coords = action.get('coords')
-        chips3 = [row.copy() for row in board]
         score = 0
-        center = [(4,4),(4,5),(5,4),(5,5)]
-        if typ == 'place' and coords:
-            r, c = coords
-            chips3[r][c] = myc
-            if (r, c) in center:
-                held = sum(1 for x, y in center if chips3[x][y] == myc)
-                if held >= 3:
-                    score += 800
-                elif held == 2:
-                    score += 500
-                elif held == 1:
-                    score += 200
-            dist = min(abs(r - cx) + abs(c - cy) for cx, cy in center)
-            K    = 5  # you can tune this up or down
-            proximity_bonus = max(0, K - dist)
-            score += proximity_bonus
-
-            pot = self.count_potential_sequence(r, c, board, myc)
-            score += pot * 5 if pot >= 3 else pot * 2
-
-            score += self.two_sided_score(r, c, board, myc) *2
-            score += self.count_forks(r, c, board, myc) *4
-            score += self.opponent_block_score(r, c, board, opc) *8
-
-            # -- cluster bonus: favor crowding near own chips --
-            cluster = 0
-            for dr in (-1,0,1):
-                for dc in (-1,0,1):
-                    if dr==0 and dc==0: continue
-                    nr, nc = r+dr, c+dc
-                    if 0<=nr<10 and 0<=nc<10 and board[nr][nc] == myc:
-                        cluster += 1
-            score += cluster * 3
-
-            # -- growing frontier count: favor expanding cluster frontier --
-            frontier = set()
-            # include this new chip in frontier calc
-            chips_coords = [(i,j) for i in range(10) for j in range(10) if board[i][j]==myc] + [(r,c)]
-            for (pr, pc) in chips_coords:
-                for dr, dc in [(1,0),(0,1),( -1,0),(0,-1),(1,1),(1,-1),(-1,1),(-1,-1)]:
-                    nr, nc = pr+dr, pc+dc
-                    if 0<=nr<10 and 0<=nc<10 and board[nr][nc]==EMPTY:
-                        frontier.add((nr,nc))
-            score += len(frontier) * 2
-
-        elif typ == 'remove' and coords:
-            r, c = coords
-            score += self.evaluate_remove(r, c, board, opc) *5
-        elif typ == 'trade':
-            play = action.get('play_card')
-            draft = action.get('draft_card')
-
-            # Jack priority
-            if draft in ['jd', 'jc']:
-                score += 100
-            elif draft in ['jh', 'js']:
-                score += 90
-            # Evaluate based on hypothetical placement of draft
-            positions = COORDS.get(draft, [])
-            trade_score = -float('inf')
-            for (r, c) in positions:
-                if board[r][c] == EMPTY:
-                    pot = self.count_potential_sequence(r, c, board, myc) * 2
-                    conn = self.two_sided_score(r, c, board, myc)
-                    forks = self.count_forks(r, c, board, myc)
-                    block = self.opponent_block_score(r, c, board, opc)
-                    s = pot + conn + forks + block
-                    trade_score = max(trade_score, s)
-            score += trade_score if trade_score != -float('inf') else -3
-        print(f"[Agent {self.id}] evaluate_action {action} -> {score:.2f}")
+        board = state.board.chips
+        my_colour = state.agents[self.id].colour
+        opp_colour = state.agents[1-self.id].colour
+        
+        if action.get('type') == 'place':
+            r, c = action['coords']
+            
+            # sequence potential
+            potential = self._calculate_sequence_potential(r, c, board, my_colour)
+            score += potential * self.weights['potential']
+            
+            # center control
+            centers = [(4,4), (4,5), (5,4), (5,5)]
+            if (r, c) in centers:
+                score += self.weights['center']
+            
+            # block opponent
+            blocking = self._calculate_blocking_value(r, c, board, opp_colour)
+            score += blocking * self.weights['blocking']
+            
+        elif action.get('type') == 'remove':
+            r, c = action['coords']
+            removal_value = self._calculate_removal_value(r, c, board, opp_colour)
+            score += removal_value * self.weights['blocking']
+            
+        elif action.get('type') == 'trade':
+            trade_value = self._calculate_trade_value(action, state)
+            score += trade_value * 100
+        
         return score
+    
+    def _evaluate_state(self, state):
 
-    def apply_action(self, state, action, agent_id):
+        board_hash = self._get_board_hash(state)
+        #check if already saved this same state
+        if board_hash in self.eval_cache:
+            return self.eval_cache[board_hash]
+        
+        my_agent = state.agents[self.id]
+        opp_agent = state.agents[1-self.id]
+        
+        score = 0
+        
+        # different number of sequence
+        seq_diff = my_agent.completed_seqs - opp_agent.completed_seqs
+        score += seq_diff * self.weights['sequence']
+        
+        # center control
+        center_score = self._evaluate_center_control(state.board.chips, my_agent.colour, opp_agent.colour)
+        score += center_score * self.weights['center']
+        
+        # evaluate threat
+        threat_score = self._evaluate_threats(state.board.chips, my_agent.colour, opp_agent.colour)
+        score += threat_score * self.weights['threat']
+        
+        self.eval_cache[board_hash] = score
+        return score
+    
+    def _evaluate_center_control(self, board, my_colour, opp_colour):
+        centers = [(4,4), (4,5), (5,4), (5,5)]
+        my_centers = sum(1 for r, c in centers if board[r][c] == my_colour)
+        opp_centers = sum(1 for r, c in centers if board[r][c] == opp_colour)
+        score = 0
+
+        if my_centers == 4:
+            score+= 1000  
+        elif my_centers == 3:
+            score+= 500
+        elif my_centers == 2:
+            score+= 200
+        elif my_centers == 1:
+            score+= 50
+        
+        if opp_centers == 4:
+            score-= 1000
+        elif opp_centers == 3:
+            score-= 500
+        elif opp_centers == 2:
+            score-= 200
+        elif opp_centers == 1:
+            score-= 50
+        
+        return score
+    
+    def _evaluate_threats(self, board, my_colour, opp_colour):
+        my_threats = self._count_all_threats(board, my_colour)
+        opp_threats = self._count_all_threats(board, opp_colour)
+        
+        return my_threats - opp_threats * 1.2  
+    
+    def _count_all_threats(self, board, colour):
+        threats = 0
+
+        for r in range(10):
+            for c in range(10):
+                if board[r][c] == EMPTY:
+                    board[r][c] = colour
+                    for dr, dc in [(1,0), (0,1), (1,1), (1,-1)]:
+                        if self._count_line_length(board, r, c, dr, dc, colour) >= 4:
+                            threats += 2  
+                        elif self._count_line_length(board, r, c, dr, dc, colour) >= 3:
+                            threats += 1
+                    board[r][c] = EMPTY
+        
+        return threats
+
+ 
+    def _calculate_sequence_potential(self, r, c, board, colour):
+        potential = 0
+        
+        for dr, dc in [(1,0), (0,1), (1,1), (1,-1)]:
+            for offset in range(-4, 1):
+                count = 0
+                empties = 0
+                
+                for i in range(5):
+                    nr, nc = r + dr*(offset+i), c + dc*(offset+i)
+                    if 0 <= nr < 10 and 0 <= nc < 10:
+                        if board[nr][nc] == colour or (nr, nc) == (r, c):
+                            count += 1
+                        elif board[nr][nc] == EMPTY:
+                            empties += 1
+                        else:
+                            break
+                    else:
+                        break
+                
+                if count >= 2 and empties <= 3:
+                    potential += count * count  # 非线性奖励
+        
+        return potential
+
+    
+    def _calculate_blocking_value(self, r, c, board, opp_colour):
+  
+        blocking_value = 0
+        for dr, dc in [(1,0), (0,1), (1,1), (1,-1)]:
+            for offset in range(-4, 1):
+                window = [(r + dr*(offset+i), c + dc*(offset+i)) for i in range(5)]
+                if all(0 <= x < 10 and 0 <= y < 10 for x, y in window):
+                    values = [board[x][y] for x, y in window]
+                    opp_count = values.count(opp_colour)
+                    empty_count = values.count(EMPTY)
+                    
+                    if opp_count >= 3 and empty_count <= 2 and (r, c) in window:
+                        blocking_value += opp_count * opp_count
+        
+        return blocking_value
+    
+    
+    def _calculate_removal_value(self, r, c, board, opp_colour):
+        if board[r][c] != opp_colour:
+            return -100
+        
+        value = 0
+        
+        for dr, dc in [(1,0), (0,1), (1,1), (1,-1)]:
+            line_length = self._count_line_length(board, r, c, dr, dc, opp_colour)
+            if line_length >= 4:
+                value += 50
+            elif line_length >= 3:
+                value += 20
+            elif line_length >= 2:
+                value += 5
+        
+        return value
+    
+    def _calculate_trade_value(self, action, state):
+        play_card = action.get('play_card')
+        draft_card = action.get('draft_card')
+        
+        value = 0
+        
+        jack_values = {'jd': 25, 'jc': 25, 'jh': 20, 'js': 20}
+        
+        if draft_card in jack_values:
+            value += jack_values[draft_card]
+        
+        if play_card in jack_values:
+            value -= jack_values[play_card]
+
+        board = state.board.chips
+        # bonus for dead card trade
+        if self._is_dead_card(play_card, board):
+            value += 15
+        
+        return value
+    
+    def _count_line_length(self, board, r, c, dr, dc, colour):
+        count = 1
+        #forward
+        for i in range(1, 5):
+            nr, nc = r + dr*i, c + dc*i
+            if 0 <= nr < 10 and 0 <= nc < 10 and board[nr][nc] == colour:
+                count += 1
+            else:
+                break
+        #backward
+        for i in range(1, 5):
+            nr, nc = r - dr*i, c - dc*i
+            if 0 <= nr < 10 and 0 <= nc < 10 and board[nr][nc] == colour:
+                count += 1
+            else:
+                break
+        
+        return count
+    
+    def _order_actions(self, actions, state, player_id):
+        scored_actions = []
+        
+        for action in actions:
+            score = 0
+            
+            # check history table first
+            action_key = self._get_action_key(action)
+            if action_key in self.history_table:
+                score += self.history_table[action_key]
+            
+            # check if it is a killer move
+            if player_id in self.killer_moves:
+                if action in self.killer_moves[player_id]:
+                    score += 1000
+            
+            # mased on pv table
+            if action in self.pv_table.values():
+                score += 2000
+            
+            # quick evaluation score
+            if player_id == self.id:
+                score += self._quick_evaluate(state, action)
+            
+            scored_actions.append((action, score))
+        
+        # 按分数排序
+        scored_actions.sort(key=lambda x: x[1], reverse=True)
+        
+        return [action for action, _ in scored_actions]
+    
+    # record if an action is a killer move
+    def _record_killer_move(self, depth, action):
+
+        if depth not in self.killer_moves:
+            self.killer_moves[depth] = []
+        
+        if action not in self.killer_moves[depth]:
+            self.killer_moves[depth].append(action)
+            if len(self.killer_moves[depth]) > 2:
+                self.killer_moves[depth].pop(0)
+    
+    def _apply_action(self, state, action, agent_id):
         agent = state.agents[agent_id]
         board = state.board.chips
+        
         if action['type'] == 'trade':
             return
         r, c = action['coords']
@@ -393,93 +530,29 @@ class myAgent(Agent):
             board[r][c] = agent.colour
         elif action['type'] == 'remove':
             board[r][c] = EMPTY
-
-    def undo_action(self, state, action, agent_id):
+    
+    def _undo_action(self, state, action, agent_id):
         agent = state.agents[agent_id]
         board = state.board.chips
+        
         if action['type'] == 'trade':
             return
         r, c = action['coords']
         if action['type'] == 'place':
             board[r][c] = EMPTY
         elif action['type'] == 'remove':
-            board[r][c] = agent.opp_colour
-
-    def count_potential_sequence(self, r, c, board, colour):
-        max_pot = 0
-        for dr, dc in [(1,0),(0,1),(1,1),(1,-1)]:
-            for off in range(-4,1):
-                cnt, gaps = 0, 0
-                for i in range(5):
-                    nr, nc = r + dr*(off+i), c + dc*(off+i)
-                    if not (0 <= nr < 10 and 0 <= nc < 10): cnt = -1; break
-                    v = board[nr][nc]
-                    if (nr, nc) == (r, c) or v == colour:
-                        cnt += 1
-                    elif v == EMPTY:
-                        gaps += 1
-                    else:
-                        cnt = -1; break
-                if cnt >= 3 and gaps <= 2 and cnt > max_pot:
-                    max_pot += cnt
-        return max_pot
-
-    def two_sided_score(self, r, c, board, colour):
-        total = 0
-        for dr, dc in [(1,0),(0,1),(1,1),(1,-1)]:
-            f = self.count_connected(r, c, dr, dc, board, colour)
-            b = self.count_connected(r, c, -dr, -dc, board, colour)
-            total += (f + b + 1) * 2
-            for nr, nc in [(r+dr*(f+1), c+dc*(f+1)), (r-dr*(b+1), c-dc*(b+1))]:
-                if 0 <= nr < 10 and 0 <= nc < 10 and board[nr][nc] == EMPTY:
-                    total += 1
-        return total
-
-    def count_forks(self, r, c, board, colour):
-        forks = 0
-        dirs = [(1,0),(0,1),(1,1),(1,-1)]
-        for i in range(len(dirs)):
-            for j in range(i+1, len(dirs)):
-                dr1, dc1 = dirs[i]
-                dr2, dc2 = dirs[j]
-                cnt1 = (self.count_connected(r, c, dr1, dc1, board, colour) +
-                        self.count_connected(r, c, -dr1, -dc1, board, colour))
-                cnt2 = (self.count_connected(r, c, dr2, dc2, board, colour) +
-                        self.count_connected(r, c, -dr2, -dc2, board, colour))
-                if cnt1 >= 3 and cnt2 >= 3:
-                    forks += 3
-                elif cnt1 >= 2 and cnt2 >= 2:
-                    forks += 1
-        return forks
-
-    def opponent_block_score(self, r, c, board, opc):
-        score = 0
-        for dr, dc in [(1,0),(0,1),(1,1),(1,-1)]:
-            for off in range(-4,1):
-                seq = [(r+dr*(off+i), c+dc*(off+i)) for i in range(5)]
-                if all(0 <= x < 10 and 0 <= y < 10 for x, y in seq):
-                    vals = [board[x][y] for x, y in seq]
-                    if vals.count(opc) == 4 and vals.count(EMPTY) == 1:
-                        score += 1
-        return score
-
-    def evaluate_remove(self, r, c, board, opc):
-        val = 0
-        for dr, dc in [(1,0),(0,1),(1,1),(1,-1)]:
-            cnt = (self.count_connected(r, c, dr, dc, board, opc) +
-                   self.count_connected(r, c, -dr, -dc, board, opc))
-            if cnt >= 3:
-                val += cnt * 10
-            elif cnt == 2:
-                val += cnt * 5
-        return val
-
-    def count_connected(self, r, c, dr, dc, board, colour):
-        cnt = 0
-        for i in range(1,5):
-            nr, nc = r + dr*i, c + dc*i
-            if 0 <= nr < 10 and 0 <= nc < 10 and board[nr][nc] == colour:
-                cnt += 1
+            board[r][c] = state.agents[1-agent_id].colour
+    
+    def _ensure_opponent_hand(self, state, opp_id):
+        agent = state.agents[opp_id]
+        
+        if not hasattr(agent, 'hand') or not agent.hand:
+            full_deck = [r + s for r in '23456789tjqka' for s in 'dchs']
+            used = [v for row in state.board.chips for v in row if v and v != 'jk']
+            used += state.deck.discards if hasattr(state.deck, 'discards') else []
+            
+            remaining = [c for c in full_deck if c not in used]
+            if len(remaining) >= 6:
+                agent.hand = random.sample(remaining, 6)
             else:
-                break
-        return cnt
+                agent.hand = remaining + random.sample(full_deck, 6 - len(remaining))
