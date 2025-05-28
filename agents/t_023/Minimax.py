@@ -4,83 +4,42 @@ from Sequence.sequence_model import SequenceGameRule as GameRule
 from Sequence.sequence_model import COORDS
 from Sequence.sequence_utils import EMPTY
 import random
+
 class myAgent(Agent):
     def __init__(self, _id):
         super().__init__(_id)
         self.id = _id
         self.rule = GameRule(2)
         self.TIME_LIMIT = 0.9
-        self.heuristic_scores = {}
-        self.eval_cache = {}          # transposition table cache
-        self.killer_moves = {}        # depth -> [killer1, killer2]
-        self.pv = {} 
 
-    def _action_key(self, action):
-        return (
-            action.get('type'),
-            action.get('play_card'),
-            action.get('draft_card'),
-            action.get('coords')
-        )
+        self.eval_cache = {}
+        self.killer_moves = {}  # depth -> [killer1, killer2]
+        self.history_table = {} 
+        self.pv_table = {}  
+        
+        self.weights = {
+            'sequence': 2000,
+            'center': 1500,
+            'threat': 1200,
+            'potential': 800,
+            'blocking': 1000,
+            'position': 400,
+            'mobility': 300,
+            'tempo': 600
+        }
 
-    def _board_hash(self, state):
-        # Simple hash of board chips layout
-        return tuple(tuple(row) for row in state.board.chips)
+        self.game_phase = "opening"
 
     def SelectAction(self, actions, game_state):
-
-        if sum(cell != EMPTY for row in game_state.board.chips for cell in row) <= 10:
-            best_action = None
-            best_score = float('-inf')
-            for a in actions:
-                score = self.evaluate_action(a, game_state)
-                if score > best_score:
-                    best_score = score
-                    best_action = a
-            return best_action
-
-
         turn_start = time.time()
-        center_positions = {(4,4), (4,5), (5,4), (5,5)}
-        # 0) Dead-card trades: find cards you can never play and trade them
-        dead_cards = set()
-        board = game_state.board.chips
-        for a in actions:
-            if a.get('type') == 'trade':
-                play = a.get('play_card')
-                if play not in ('jd','jc','jh','js'):
-                    spots = COORDS.get(play, [])
-                    if not any(board[r][c] == EMPTY for r, c in spots):
-                        dead_cards.add(play)
-        if dead_cards:
-            best_trade, best_score = None, float('-inf')
-            for a in actions:
-                if a.get('type') == 'trade' and a.get('play_card') in dead_cards:
-                    s = self.evaluate_action(a, game_state)
-                    if s > best_score:
-                        best_score, best_trade = s, a
-            if best_trade:
-                return best_trade
-            
+        self._update_game_phase(game_state)
+
         # Immediate win/sequence
         for a in actions:
             if a.get('type') == 'place' and self.is_centre_win(game_state, a):
                 return a
             elif a.get('type') == 'place' and self.is_sequence_move(game_state, a):
                 return a
-
-            elif a.get('type') == 'place' and a.get('coords') in center_positions:
-                return a
-        for a in actions:
-            if a.get('type') == 'place':
-                play = a.get('play_card', '')
-                # two-eyed jack wild
-                if play in ('jh','js') and a['coords'] in center_positions:
-                    return a
-                # existing centre/sequence logic…
-                if self.is_centre_win(game_state, a):   return a
-                if self.is_sequence_move(game_state, a): return a
-                if a['coords'] in center_positions:      return a     
         
         best_remove, best_score = None, float('-inf')
         curr_threats = self._count_opponent_threats(game_state.board.chips,
