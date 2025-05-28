@@ -2,327 +2,242 @@ import random
 import math
 import heapq
 import time
+import os
+import pickle
+from collections import defaultdict
 from template import Agent
-from Sequence.sequence_model import *
+from Sequence.sequence_model import SequenceGameRule as GameRule, COORDS
+from Sequence.sequence_utils import EMPTY
 
-EXPLORE_RATE = 0.01
-DISCOUNT = 0.9
-LEARNING_RATE = 0.001
+# Exploration and learning parameters
+EXPLORE_RATE = 0.1
+DISCOUNT     = 0.95
+LEARNING_RATE = 0.1
 
 class WeightVector(dict):
+    """A sparse weight vector that defaults missing keys to 0.0."""
     def __getitem__(self, key):
         if key not in self:
             self[key] = 0.0
         return dict.__getitem__(self, key)
 
-    def dot_product(self, feature_vector):
-        res = 0.0
-        a, b = (self, feature_vector) if len(self) < len(feature_vector) else (feature_vector, self)
-        for key in a:
-            if key in b:
-                res += a[key] * b[key]
-        return res
-
-    def best_key(self):
-        if not self:
-            return None
-        return max(self.items(), key=lambda x: x[1])[0]
+    def dot(self, features):
+        """Compute dot product with another feature dict."""
+        total = 0.0
+        smaller, larger = (self, features) if len(self) < len(features) else (features, self)
+        for k, v in smaller.items():
+            if k in larger:
+                total += v * larger[k]
+        return total
 
 class myAgent(Agent):
     def __init__(self, _id):
         super().__init__(_id)
         self.id = _id
-        self.card_selection_weights = WeightVector()
-        self.chip_removal_weights = WeightVector()
-        self.chip_placement_weights = WeightVector()
-        self.previous_state = None
-        self.previous_action = None
-        self.opponent_id = (self.id + 1) % 4
-        self.partner_id = (self.id + 2) % 4
-        self.weights_loaded = False
-        
-        # Pre-cache for performance
-        self.hotb_positions = [(4, 4), (4, 5), (5, 4), (5, 5)]
-        self.directions = [(0, 1), (1, 0), (1, 1), (1, -1)]
-        self.initialize_weights()
+        self.rule = GameRule(2)
+        self.time_limit = 0.95
 
-    def initialize_weights(self):
-        """Load weights only once to avoid repeated file I/O"""
-        if hasattr(self, 'weights_loaded') and self.weights_loaded:
-            return
-            
-        try:
-            with open("agent_model.txt", 'r') as file:
-                lines = file.read().splitlines()
-                if len(lines) >= 3:
-                    self.card_selection_weights = WeightVector(eval(lines[0]))
-                    self.chip_removal_weights = WeightVector(eval(lines[1]))
-                    self.chip_placement_weights = WeightVector(eval(lines[2]))
-        except (FileNotFoundError, SyntaxError):
-            self.card_selection_weights = WeightVector()
-            self.chip_removal_weights = WeightVector()
-            self.chip_placement_weights = WeightVector()
-        
-        self.weights_loaded = True
+        # Three separate weight vectors for different action types
+        self.draft_weights   = WeightVector()
+        self.place_weights   = WeightVector()
+        self.remove_weights  = WeightVector()
 
-    def persist_weights(self):
-        """Save weights with error handling to prevent timeout"""
+        # For temporal-difference updates
+        self.prev_state      = None
+        self.prev_action     = None
+
+        # Pre-cached HOTB (hot-4) positions and directions
+        self.hotb_positions  = [(4,4),(4,5),(5,4),(5,5)]
+        self.directions      = [(1,0),(0,1),(1,1),(1,-1)]
+
+        self._load_weights()
+
+    def _load_weights(self):
+        """Load saved weights from disk if available."""
         try:
-            with open("agent_model.txt", 'w') as file:
-                file.write(str(dict(self.card_selection_weights)) + "\n")
-                file.write(str(dict(self.chip_removal_weights)) + "\n")
-                file.write(str(dict(self.chip_placement_weights)) + "\n")
+            with open("agent_model.pkl","rb") as f:
+                data = pickle.load(f)
+                self.draft_weights  = WeightVector(data.get('draft', {}))
+                self.place_weights  = WeightVector(data.get('place', {}))
+                self.remove_weights = WeightVector(data.get('remove', {}))
         except:
-            pass  # Don't let file I/O cause timeout
+            # if file missing or corrupted, start fresh
+            pass
+
+    def _save_weights(self):
+        """Persist weights to disk."""
+        try:
+            data = {
+                'draft':  dict(self.draft_weights),
+                'place':  dict(self.place_weights),
+                'remove': dict(self.remove_weights),
+            }
+            with open("agent_model.pkl","wb") as f:
+                pickle.dump(data, f)
+        except:
+            pass
 
     def SelectAction(self, actions, game_state):
-        # Load weights only once
-        self.initialize_weights()
-        
-        combined_state = (game_state, actions)
+        """Choose an action (ε-greedy) and remember it for learning."""
+        # ε-greedy exploration
         if random.random() < EXPLORE_RATE:
-            selected_action = random.choice(actions)
+            choice = random.choice(actions)
         else:
-            selected_action = self.determine_best_action(combined_state)
-        self.previous_state = combined_state
-        self.previous_action = selected_action
-        return selected_action
+            choice = self._best_action(actions, game_state)
 
-    def determine_best_action(self, combined_state):
-        """Action selection with limited evaluation count"""
-        game_state, actions = combined_state
-        if not actions:
-            return None
-            
-        # Limit evaluation to first 20 actions only
-        limited_actions = actions[:min(len(actions), 20)]
-        q_list = []
-        
-        for action in limited_actions:
-            features = self.extract_action_features(combined_state, action)
-            q_value = self.calculate_q_value(action['type'], features)
-            q_list.append((q_value, action))
-            
-        # Sort and get best actions
-        top_actions = sorted(q_list, key=lambda x: -x[0])[:9]
-        best_action, best_q = top_actions[0][1], top_actions[0][0]
-        
-        for q_value, action in top_actions:
-            if q_value > best_q:
-                best_action, best_q = action, q_value
-            elif q_value == best_q:
-                if self.get_distance_to_friendly_chips(action.get('coords', (0, 0)), game_state) < \
-                   self.get_distance_to_friendly_chips(best_action.get('coords', (0, 0)), game_state):
-                    best_action = action
+        # store for TD update
+        self.prev_state  = self._encode_state(game_state, actions)
+        self.prev_action = choice
+        return choice
 
-        if best_action['type'] == 'trade':
-            return best_action
+    def _encode_state(self, game_state, actions):
+        """A simple encoding; you can augment as needed."""
+        return (tuple(map(tuple, game_state.board.chips)), game_state.agents[self.id].hand)
 
-        selected_card = best_action['draft_card']
-        best_action_final, highest_value = best_action, float('-inf')
-        
-        for q_value, action in top_actions:
-            if action['draft_card'] == selected_card and action['type'] in ['place', 'remove']:
-                features = self.extract_action_features(combined_state, action)
-                q_value = self.calculate_q_value(action['type'], features)
-                if q_value > highest_value:
-                    highest_value = q_value
-                    best_action_final = action
-        return best_action_final
+    def _best_action(self, actions, game_state):
+        """Evaluate each action with its feature weights and pick the best."""
+        best, best_q = None, -math.inf
+        for action in actions:
+            feat = self._extract_features(action, game_state)
+            w   = self._weights_for(action['type'])
+            q   = w.dot(feat)
+            if q > best_q:
+                best_q, best = q, action
+        return best if best is not None else random.choice(actions)
 
     def final(self, state):
-        if self.previous_state is None or self.previous_action is None:
+        """Called at end of episode: do one last TD update, then save."""
+        if self.prev_state is None or self.prev_action is None:
             return
         reward = state[0].agents[self.id].completed_seqs
-        self.update_q_values(self.previous_state, state, self.previous_action, reward)
-        self.previous_state = None
-        self.previous_action = None
+        self._td_update(self.prev_state, self._encode_state(state[0], state[1]), self.prev_action, reward)
+        self._save_weights()
+        self.prev_state, self.prev_action = None, None
 
-    def update_q_values(self, old_state, new_state, action, reward):
-        features = self.extract_action_features(old_state, action)
-        action_type = action['type']
-        if action_type == 'draft':
-            weights = self.card_selection_weights
+    def _td_update(self, s0, s1, action, reward):
+        """Temporal-Difference update of weights."""
+        w      = self._weights_for(action['type'])
+        feat0  = self._extract_features(action, s0[0])
+        q0     = w.dot(feat0)
+
+        # estimate max future Q
+        max_q1 = 0.0
+        for a in s1[1]:
+            if a['type'] == action['type']:
+                f1 = self._extract_features(a, s1[0])
+                max_q1 = max(max_q1, w.dot(f1))
+
+        td_err = reward + DISCOUNT * max_q1 - q0
+        # gradient ascent on weights
+        for f, val in feat0.items():
+            w[f] += LEARNING_RATE * td_err * val
+
+    def _weights_for(self, action_type):
+        if action_type == 'trade':
+            return self.draft_weights
         elif action_type == 'remove':
-            weights = self.chip_removal_weights
+            return self.remove_weights
         else:
-            weights = self.chip_placement_weights
-        current_q = weights.dot_product(features)
-        future_q = self.get_max_future_q(new_state, action_type)
-        for feature_key in features:
-            weights[feature_key] += LEARNING_RATE * (
-                reward + DISCOUNT * future_q - current_q
-            ) * features[feature_key]
-        self.persist_weights()
+            return self.place_weights
 
-    def get_max_future_q(self, combined_state, action_type):
-        _, actions = combined_state
-        max_q = float('-inf')
-        for action in actions:
-            if action['type'] == action_type:
-                features = self.extract_action_features(combined_state, action)
-                q_value = self.calculate_q_value(action_type, features)
-                max_q = max(max_q, q_value)
-        return max_q if max_q != float('-inf') else 0
-
-    def calculate_q_value(self, action_type, features):
-        if action_type == 'draft':
-            return self.card_selection_weights.dot_product(features)
-        elif action_type == 'remove':
-            return self.chip_removal_weights.dot_product(features)
+    def _extract_features(self, action, game_state):
+        """Dispatch to the right feature extractor."""
+        typ = action.get('type')
+        if typ == 'trade':
+            return self._features_trade(action, game_state)
+        elif typ == 'place':
+            return self._features_place(action['coords'], game_state)
+        elif typ == 'remove':
+            return self._features_remove(action['coords'], game_state)
         else:
-            return self.chip_placement_weights.dot_product(features)
+            return {}
 
-    def extract_action_features(self, combined_state, action):
-        game_state, _ = combined_state
-        action_type = action['type']
-        features = WeightVector()
-        if action_type == 'draft':
-            features = self.extract_card_features(action['draft_card'], game_state)
-        elif action_type == 'remove':
-            features = self.extract_removal_features(action['coords'], game_state)
-        elif action_type == 'place':
-            features = self.extract_placement_features(action['coords'], game_state)
-        return features
+    def _features_trade(self, action, game_state):
+        """Features for card drafting (trade)."""
+        fv = WeightVector()
+        draft = action.get('draft_card','')
+        # Jack values
+        if draft in ['jd','jc']:
+            fv['two_eyed_jack'] = 3.0
+        elif draft in ['jh','js']:
+            fv['one_eyed_jack'] = 2.5
 
-    def extract_card_features(self, card, game_state):
-        features = WeightVector()
-        board = game_state.board.chips
-        
-        # Priority for special cards based on strategic value
-        if card in ['jd', 'jc']:  # Two-eyed jacks have highest priority
-            features['two_eyed_jack'] = 3.0  # Increased for HOTB flexibility
-        elif card in ['js', 'jh']:  # One-eyed jacks are second priority
-            features['one_eyed_jack'] = 2.5  # Increased for HOTB removal capability
-        
-        # Heart cards control center positions (HOTB strategy)
-        if card in ['2h', '3h', '4h', '5h']:
-            heart_positions = {'5h': (4, 4), '4h': (4, 5), '2h': (5, 4), '3h': (5, 5)}
-            pos = heart_positions.get(card)
-            if pos and board[pos[0]][pos[1]] == EMPTY:
-                hotb_weight = self.calculate_hotb_urgency(board)
-                features['strategic_heart'] = hotb_weight  # Dynamic HOTB weight
-        
-        # Dead card detection - avoid selecting useless cards
-        if card not in ['jd', 'jc', 'js', 'jh'] and card in COORDS:
-            available_positions = 0
-            for pos in COORDS[card]:
-                if board[pos[0]][pos[1]] == EMPTY:
-                    available_positions += 1
-            if available_positions == 0:
-                features['dead_card'] = -2.0  # Heavy penalty for dead cards
-            else:
-                features['card_utility'] = min(available_positions / 2.0, 1.0)
-        
-        return features
+        # dead-card penalty
+        if draft not in COORDS or all(game_state.board.chips[r][c]!=EMPTY for r,c in COORDS.get(draft,[])):
+            fv['dead_card'] = -2.0
+        return fv
 
-    def extract_removal_features(self, position, game_state):
-        features = WeightVector()
-        board = game_state.board.chips
-        opponent_color = game_state.agents[self.opponent_id].colour
-        
-        # Direct HOTB check using pre-cached positions
-        if position in self.hotb_positions:
-            hotb_urgency = self.calculate_hotb_urgency(board)
-            features['strategic_removal'] = hotb_urgency
-            
-            # Critical HOTB defense when opponent controls 2+ center positions
-            my_color = game_state.agents[self.id].colour
-            my_center, opp_center = self.count_hotb_control(board, my_color, opponent_color)
-            
-            if opp_center >= 2:  # Opponent threatening HOTB win
-                features['prevent_hotb'] = 5.0  # Maximum priority
-            elif opp_center >= 1 and my_center == 0:  # Opponent getting advantage
-                features['prevent_hotb'] = 3.0  # High priority
-        
-        # Simplified disruption detection
-        if board[position[0]][position[1]] == opponent_color:
-            features['disrupt_opponent'] = 1.0
-        
-        return features
+    def _features_place(self, coords, game_state):
+        """Features for chip placement."""
+        fv = WeightVector()
+        board  = game_state.board.chips
+        colour = game_state.agents[self.id].colour
+        opp    = game_state.agents[1-self.id].colour
+        r,c    = coords
 
-    def extract_placement_features(self, position, game_state):
-        features = WeightVector()
-        board = game_state.board.chips
-        player_color = game_state.agents[self.id].colour
-        opponent_color = game_state.agents[self.opponent_id].colour
-        
-        # Direct HOTB check using pre-cached positions
-        if position in self.hotb_positions:
-            hotb_urgency = self.calculate_hotb_urgency(board)
-            features['strategic_placement'] = hotb_urgency
-            
-            # Immediate win check - if we can win by controlling HOTB
-            my_center, opp_center = self.count_hotb_control(board, player_color, opponent_color)
-            if my_center == 3 and opp_center == 0:  # We can win immediately
-                features['hotb_win'] = 10.0  # Absolute maximum priority
-        
-        # Simplified adjacent friends count
-        x, y = position
-        if board[x][y] == EMPTY:
-            adj_friends = 0
-            for dx in [-1, 0, 1]:
-                for dy in [-1, 0, 1]:
-                    if dx == 0 and dy == 0: continue
-                    nx, ny = x+dx, y+dy
-                    if 0 <= nx < 10 and 0 <= ny < 10:
-                        if board[nx][ny] == player_color:
-                            adj_friends += 1
-            features['adj_friends'] = adj_friends / 8.0  # Normalize to [0,1]
-        
-        return features
+        # HOTB center urgency
+        if (r,c) in self.hotb_positions:
+            fv['hotb_urgency'] = 1.0
 
-    def assess_threat_level(self, position, board, opponent_color):
-        """Simplified threat assessment to avoid timeout"""
-        return 0.5  # Default threat level
+        # potential sequences
+        fv['sequence_potential'] = self._calc_sequence_potential(r,c,board,colour)
 
-    def calculate_connection_strength(self, position, board, player_color):
-        """Simplified connection strength calculation"""
-        return 0.5  # Default connection strength
+        # threat creation
+        fv['threat_creation'] = self._calc_threats(r,c,board,colour)
 
-    def calculate_defensive_value(self, position, board, opponent_color):
-        """Simplified defensive value calculation"""
-        return 0.5  # Default defensive value
+        # block opponent
+        fv['threat_blocking'] = self._calc_threats(r,c,board,opp)
 
-    def calculate_hotb_urgency(self, board):
-        """Calculate dynamic HOTB urgency based on current board state"""
-        # Simplified approach to avoid timeout
-        return 3.0  # Default high priority for HOTB
+        # position value (proximity to center)
+        fv['pos_value'] = max(0, 5 - (abs(r-4.5)+abs(c-4.5)))
 
-    def count_hotb_control(self, board, my_color, opp_color):
-        """Count how many HOTB positions each player controls"""
-        my_count = 0
-        opp_count = 0
-        
-        for pos in self.hotb_positions:
-            chip = board[pos[0]][pos[1]]
-            if chip == my_color:
-                my_count += 1
-            elif chip == opp_color:
-                opp_count += 1
-        
-        return my_count, opp_count
+        return fv
 
-    def get_distance_to_friendly_chips(self, position, game_state):
-        if not position or position == (0, 0):
-            return float('inf')
-        strategic_positions = [(4, 4), (4, 5), (5, 4), (5, 5), (0, 0), (0, 9), (9, 0), (9, 9)]
-        chips = game_state.board.chips
-        if position in strategic_positions and chips[position[0]][position[1]] == EMPTY:
-            return 0
-        friendly_positions = []
-        player_color = game_state.agents[self.id].colour
-        seq_color = game_state.agents[self.id].seq_colour
-        for r in range(10):
-            for c in range(10):
-                if chips[r][c] in [player_color, seq_color]:
-                    friendly_positions.append((r, c))
-                elif (r, c) in strategic_positions and chips[r][c] == EMPTY:
-                    friendly_positions.append((r, c))
-        if not friendly_positions:
-            return float('inf')
-        min_distance = float('inf')
-        for friendly_pos in friendly_positions:
-            distance = abs(position[0] - friendly_pos[0]) + abs(position[1] - friendly_pos[1])
-            min_distance = min(min_distance, distance)
-        return min_distance
+    def _features_remove(self, coords, game_state):
+        """Features for chip removal."""
+        fv = WeightVector()
+        board  = game_state.board.chips
+        opp    = game_state.agents[1-self.id].colour
+        r,c    = coords
+
+        if board[r][c] == opp:
+            fv['disrupt'] = 1.0
+            # count how many lines of length ≥4 are broken
+            for dr,dc in self.directions:
+                if self._count_line(board, r, c, dr, dc, opp) >= 4:
+                    fv['break_line'] = fv.get('break_line',0)+1
+        return fv
+
+    def _calc_sequence_potential(self, r, c, board, colour):
+        """Count possible 5-in-a-row windows where you could grow a sequence."""
+        count = 0
+        for dr,dc in self.directions:
+            for off in range(-4,1):
+                window = [(r+dr*(off+i), c+dc*(off+i)) for i in range(5)]
+                if all(0<=x<10 and 0<=y<10 for x,y in window):
+                    vals = [board[x][y] for x,y in window]
+                    if vals.count(colour)>=2 and vals.count(EMPTY)>=1:
+                        count += 1
+        return count
+
+    def _calc_threats(self, r, c, board, colour):
+        """Check how many 4-in-a-row threats you'd create by placing at (r,c)."""
+        threats = 0
+        board[r][c] = colour
+        for dr,dc in self.directions:
+            if self._count_line(board, r, c, dr, dc, colour) >= 4:
+                threats += 1
+        board[r][c] = EMPTY
+        return threats
+
+    def _count_line(self, board, r, c, dr, dc, colour):
+        """Count continuous line length in both directions."""
+        cnt = 1
+        for step in (1, -1):
+            for i in range(1,5):
+                x,y = r+dr*i*step, c+dc*i*step
+                if 0<=x<10 and 0<=y<10 and board[x][y]==colour:
+                    cnt += 1
+                else:
+                    break
+        return cnt
