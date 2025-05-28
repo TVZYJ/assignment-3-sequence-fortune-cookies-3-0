@@ -202,4 +202,18 @@ class myAgent(Agent):
             if action.get('draft_card') in ['jd', 'jc', 'jh', 'js']:
                 score += 100
 
+    def select_action_fast(self, actions, game_state, turn_start):
+        best_action = None
+        best_score = float('-inf')
+        
+        for action in actions:
+            if time.time() - turn_start > 0.8:  
+                break
+                
+            score = self.evaluate_action_simple(action, game_state)
+            if score > best_score:
+                best_score = score
+                best_action = action
+        
+        return best_action if best_action else actions[0]
         return score
