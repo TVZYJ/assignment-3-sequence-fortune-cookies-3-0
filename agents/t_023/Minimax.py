@@ -71,7 +71,7 @@ class myAgent(Agent):
         board = game_state.board.chips
         total_chips = sum(1 for row in board for cell in row if cell != EMPTY)
         
-        if total_chips < 20:
+        if total_chips < 16:
             self.game_phase = "opening"
             self.weights.update({
                 'sequence': 800,
@@ -83,10 +83,10 @@ class myAgent(Agent):
                 'mobility': 400,
                 'tempo': 300
             })
-        elif total_chips < 60:
+        elif total_chips < 40:
             self.game_phase = "middle"
             self.weights.update({
-                'sequence': 1200,
+                'sequence': 1500,
                 'center': 800,
                 'threat': 1800,
                 'potential': 1000,
