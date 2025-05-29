@@ -70,40 +70,34 @@ class myAgent(Agent):
             pass
 
     def SelectAction(self, actions, game_state):
-        """Main action selection:
-        1) immediate win
-        2) block opponent's HOTB
-        3) ε-greedy Q-table
-        """
-        start = time.time()
+        """Main action selection pipeline."""
+        turn_start = time.time()
 
-        # 1) Immediate winning move
-        for a in actions:
-            if self.is_winning_move_fast(game_state, a):
-                return a
+        # 1. Immediate win (fast check)
+        for action in actions:
+            if self.is_winning_move_fast(game_state, action):
+                return action
 
-        # 2) Critical HOTB block
-        block = self.find_critical_blocks_fast(game_state, actions)
-        if block:
-            return block
+        # 2. Critical block (fast check)
+        critical_block = self.find_critical_blocks_fast(game_state, actions)
+        if critical_block:
+            return critical_block
 
-        # 3) ε-greedy on Q-table
+        # 3. ε-greedy Q-table or fast fallback if timeout
         state = self._encode_state(game_state)
         if random.random() < self.epsilon:
             choice = random.choice(actions)
         else:
-            # pick action with max Q
             best_q, choice = -float('inf'), None
             for a in actions:
                 key = self.get_action_key(a)
-                q   = self.q_table[state][key]
+                q = self.q_table[state][key]
                 if q > best_q:
                     best_q, choice = q, a
             if choice is None:
                 choice = random.choice(actions)
 
-        # store for TD update
-        self.last_state  = state
+        self.last_state = state
         self.last_action = choice
         return choice
 
@@ -114,7 +108,7 @@ class myAgent(Agent):
         reward = state[0].agents[self.id].completed_seqs
         next_state = self._encode_state(state[0])
         self.update_q_value(self.last_state, self.get_action_key(self.last_action), reward, next_state)
-        self._save_model()
+        self.save_model()
         self.last_state, self.last_action = None, None
 
     def update_q_value(self, state, action_key, reward, next_state):
@@ -138,10 +132,10 @@ class myAgent(Agent):
         if r is None:
             return False
         centers = [(4,4), (4,5), (5,4), (5,5)]
+        board = game_state.board.chips
+        my_col = game_state.agents[self.id].colour
         if (r, c) in centers:
-            board = game_state.board.chips
-            my_col = game_state.agents[self.id].colour
-            if sum(1 for x,y in centers if board[x][y] == my_col) >= 3:
+            if sum(1 for x, y in centers if board[x][y] == my_col) >= 3:
                 return True
         return False
 
@@ -150,11 +144,11 @@ class myAgent(Agent):
         opp_col = game_state.agents[1-self.id].colour
         board = game_state.board.chips
         centers = [(4,4), (4,5), (5,4), (5,5)]
-        if sum(1 for r,c in centers if board[r][c] == opp_col) >= 3:
+        if sum(1 for r, c in centers if board[r][c] == opp_col) >= 3:
             for a in actions:
                 if a.get('type') == 'place':
                     r, c = a['coords']
-                    if (r,c) in centers and board[r][c] == EMPTY:
+                    if (r, c) in centers and board[r][c] == EMPTY:
                         return a
         return None
 
@@ -206,15 +200,18 @@ class myAgent(Agent):
     def select_action_fast(self, actions, game_state, turn_start):
         best_action = None
         best_score = float('-inf')
-        
         for action in actions:
-            if time.time() - turn_start > 0.8:  
+            if time.time() - turn_start > 0.8:
                 break
-                
             score = self.evaluate_action_simple(action, game_state)
             if score > best_score:
                 best_score = score
                 best_action = action
-        
         return best_action if best_action else actions[0]
-        return score
+
+    # Optionally, add destructor to save model on deletion
+    def __del__(self):
+        try:
+            self.save_model()
+        except:
+            pass
