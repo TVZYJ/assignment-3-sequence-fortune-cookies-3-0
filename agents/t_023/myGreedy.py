@@ -15,6 +15,28 @@ class myAgent(Agent):
         plr_state = game_state.agents[self.id]
         opp_color = plr_state.opp_colour
 
+        # two-eyed J priority 
+        for action in actions:
+            if action["type"] == "place" and action.get("play_card") in ["jc", "jd"]:
+                r, c = action["coords"]
+                # if centre
+                if (r, c) in heart_coords:
+                    return action
+                # break opponent
+                nearby_opp = 0
+                for dr in [-1, 0, 1]:
+                    for dc in [-1, 0, 1]:
+                        nr, nc = r + dr, c + dc
+                        if 0 <= nr < 10 and 0 <= nc < 10:
+                            if board[nr][nc] == opp_color:
+                                nearby_opp += 1
+
+                if nearby_opp >= 3:
+                    return action
+                # closer to centre 
+                if abs(r - 4.5) + abs(c - 4.5) <= 2:
+                    return action
+
         # if can form a sequence, do it
         for action in actions:
             if action["type"] == "place" and action["coords"] is not None:
@@ -37,7 +59,7 @@ class myAgent(Agent):
                 r, c = action["coords"]
                 if (r, c) in heart_coords and board[r][c] == EMPTY:
                     return action
-
+                
         # remove opponent's center chips
         for action in actions:
             if action["type"] == "remove":
