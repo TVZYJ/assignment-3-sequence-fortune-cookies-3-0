@@ -13,7 +13,7 @@ GAMMA = 0.9
 EPSILON = 0.1
 LEARNING = True
 Q_TABLE_FILE = "./agents/t_023/q_learning_weights.json"
-TIME_LIMIT = 0.95
+TIME_LIMIT = 0.9
 SAFETY_MARGIN = 0.05
 
 CENTER_POS = [(4,4), (4,5), (5,4), (5,5)]
