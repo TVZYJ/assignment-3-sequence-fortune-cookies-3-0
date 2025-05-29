@@ -25,7 +25,7 @@ class myAgent(Agent):
 
         score = 0
 
-        if action["type"] == "place" and action["coords"] is not None:
+        if action["type"] == "place":
             r, c = action["coords"]
 
             # handle two-eyed Jack (jc, jd)
