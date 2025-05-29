@@ -11,7 +11,7 @@ from copy import deepcopy
 ALPHA = 0.5
 GAMMA = 0.9
 EPSILON = 0.1
-LEARNING = True
+LEARNING = False
 Q_TABLE_FILE = "./agents/t_023/q_learning_weights.json"
 TIME_LIMIT = 0.9
 SAFETY_MARGIN = 0.05
@@ -184,8 +184,8 @@ class myAgent(Agent):
         my_centers_now = sum(1 for x, y in centers if next_board[x][y] == next_state.agents[my_id].colour)
         opp_centers_prev = sum(1 for x, y in centers if prev_board[x][y] == next_state.agents[opp_id].colour)
         opp_centers_now = sum(1 for x, y in centers if next_board[x][y] == next_state.agents[opp_id].colour)
-        center_bonus = (my_centers_now - my_centers_prev) * 100
-        center_penalty = (opp_centers_now - opp_centers_prev) * -120
+        center_bonus = (my_centers_now - my_centers_prev) * 200
+        center_penalty = (opp_centers_now - opp_centers_prev) * -220
 
         if all(next_board[x][y] == next_state.agents[my_id].colour for x, y in centers):
             center_bonus += 4000
@@ -222,13 +222,13 @@ class myAgent(Agent):
         prev_threats = self._count_open_four(prev_board, opp_id)
         next_threats = self._count_open_four(next_board, opp_id)
         if next_threats < prev_threats:
-            return 250 * (prev_threats - next_threats)
+            return 350 * (prev_threats - next_threats)
         return 0
 
     def _potential_progress(self, prev_board, next_board, my_id):
         prev_pot = self._max_chain(prev_board, my_id)
         next_pot = self._max_chain(next_board, my_id)
-        return (next_pot - prev_pot) * 45
+        return (next_pot - prev_pot) * 60
 
     def _count_open_four(self, board, player_id):
         colour = ['b', 'g'][player_id]
