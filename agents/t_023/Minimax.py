@@ -73,19 +73,40 @@ class myAgent(Agent):
         
         if total_chips < 20:
             self.game_phase = "opening"
-            self.weights['center'] = 1800
-            self.weights['potential'] = 1000
-            self.weights['position'] = 600
+            self.weights.update({
+                'sequence': 800,
+                'center': 2000,
+                'threat': 600,
+                'potential': 1200,
+                'blocking': 500,
+                'position': 800,
+                'mobility': 400,
+                'tempo': 300
+            })
         elif total_chips < 60:
             self.game_phase = "middle"
-            self.weights['threat'] = 1500
-            self.weights['blocking'] = 1200
-            self.weights['tempo'] = 800
+            self.weights.update({
+                'sequence': 1200,
+                'center': 800,
+                'threat': 1800,
+                'potential': 1000,
+                'blocking': 1800,
+                'position': 600,
+                'mobility': 300,
+                'tempo': 900
+            })
         else:
             self.game_phase = "endgame"
-            self.weights['sequence'] = 2500
-            self.weights['threat'] = 1800
-            self.weights['blocking'] = 1500
+            self.weights.update({
+                'sequence': 3000,
+                'center': 300,
+                'threat': 2200,
+                'potential': 300,
+                'blocking': 2200,
+                'position': 300,
+                'mobility': 100,
+                'tempo': 200
+            })
 
     # check if an action lead to center win or form sequence
     def _is_winning_move(self, game_state, action):
