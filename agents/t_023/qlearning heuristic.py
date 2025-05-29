@@ -339,11 +339,57 @@ class myAgent(Agent):
                 count += 1
             else:
                 break
-       
+
+    def count_threats(self, board, colour):
+        """
+        Count all potential 4-in-a-row threats (empty cell, 4 of the same colour nearby).
+        """
+        threats = 0
+        for r in range(10):
+            for c in range(10):
+                if board[r][c] == EMPTY:
+                    board[r][c] = colour
+                    for dr, dc in [(1,0), (0,1), (1,1), (1,-1)]:
+                        if self.count_line_length(board, r, c, dr, dc, colour) >= 4:
+                            threats += 1
+                    board[r][c] = EMPTY
+        return threats
+
+    def count_potential_sequences(self, board, colour):
+        """
+        Count all windows of 5 with at least 2 own, no opponent, <=3 empty.
+        """
+        potential = 0
+        for r in range(10):
+            for c in range(10):
+                if board[r][c] == EMPTY:
+                    for dr, dc in [(1,0), (0,1), (1,1), (1,-1)]:
+                        for offset in range(-4, 1):
+                            window = [(r + dr*(offset+i), c + dc*(offset+i)) for i in range(5)]
+                            if all(0 <= x < 10 and 0 <= y < 10 for x, y in window):
+                                values = [board[x][y] for x, y in window]
+                                my_count = values.count(colour)
+                                empty_count = values.count(EMPTY)
+                                opp_count = len(values) - my_count - empty_count
+                                if my_count >= 2 and opp_count == 0 and empty_count <= 3:
+                                    potential += 1
+        return potential
+        
+    def calculate_threats_created(self, r, c, board, colour):
+        """
+        Number of threats created by placing at (r, c).
+        """
+        threats = 0
+        board[r][c] = colour
+        for dr, dc in [(1,0), (0,1), (1,1), (1,-1)]:
+            if self.count_line_length(board, r, c, dr, dc, colour) >= 4:
+                threats += 1
+        board[r][c] = EMPTY
+        return threats
 
     def __del__(self):
         """
-        Destructor: Automatically save the model on deletion (end of process).
+        Automatically save the model on deletion (end of process).
         """
         try:
             self.save_model()
