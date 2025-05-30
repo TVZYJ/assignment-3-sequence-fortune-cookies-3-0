@@ -1,4 +1,4 @@
-# submission 18
+# submission 19
 from template import Agent
 from Sequence.sequence_model import SequenceGameRule
 from Sequence.sequence_model import SequenceState
