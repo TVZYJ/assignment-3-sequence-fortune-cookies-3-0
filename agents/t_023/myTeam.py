@@ -1,4 +1,4 @@
-# submission 14
+# submission 15
 from template import Agent
 from Sequence.sequence_model import SequenceGameRule
 from Sequence.sequence_model import SequenceState
@@ -17,71 +17,6 @@ class myAgent(Agent):
         self.id = _id
         self.rule = SequenceGameRule(2)
         self.max_time = 0.9
-
-    # def heuristic(self, game_state, action):
-    #     plr_state = game_state.agents[self.id]
-    #     board = game_state.board.chips
-    #     my_color = plr_state.colour
-    #     opp_color = plr_state.opp_colour
-
-    #     score = 0
-
-    #     if action["type"] == "place":
-    #         r, c = action["coords"]
-
-    #         # handle two-eyed Jack (jc, jd)
-    #         play_card = action.get("play_card")
-    #         if play_card in ['jd', 'jc']:
-    #             if (r, c) in heart_coords:
-    #                 return 950
-    #             opp_threat = self._block_opponent_potential_line_score(board, r, c, opp_color)
-    #             if self._is_critical_block_point(board, r, c, opp_color):
-    #                 return 940
-    #             my_potential = self._potential_line_score(board, r, c, my_color)
-    #             if my_potential >= 4:
-    #                 return 930
-    #             # fallback to normal score below if none of the above match
-
-    #         if (r, c) in heart_coords:
-    #             try:
-    #                 simulated = copy.deepcopy(game_state)
-    #                 simulated = self.rule.generateSuccessor(simulated, action, self.id)
-    #                 temp_board = simulated.board.chips
-    #                 if all(temp_board[y][x] == my_color for y, x in heart_coords):
-    #                     return 1000
-    #             except:
-    #                 pass
-
-    #         seq_info, _ = self.rule.checkSeq(board, plr_state, (r, c))
-    #         if seq_info and seq_info["num_seq"] > 0:
-    #             if any(coord in corner_coords for coord in seq_info.get("sequence", [])):
-    #                 return 110
-    #             return 999
-
-    #         if (r, c) in heart_coords:
-    #             temp_board = [row[:] for row in board]
-    #             temp_board[r][c] = my_color
-    #             if all(temp_board[y][x] == my_color for y, x in heart_coords):
-    #                 return 100
-    #             score += 20
-
-    #         for dr in [-1, 0, 1]:
-    #             for dc in [-1, 0, 1]:
-    #                 nr, nc = r + dr, c + dc
-    #                 if 0 <= nr < 10 and 0 <= nc < 10:
-    #                     if board[nr][nc] == my_color:
-    #                         score += 1
-
-    #         score += max(5 - (abs(r - 4.5) + abs(c - 4.5)), 0)
-    #         score += self._potential_line_score(board, r, c, my_color) * 10
-
-    #         opp_threat = self._block_opponent_potential_line_score(board, r, c, opp_color)
-    #         if opp_threat >= 4:
-    #             score += 50
-    #         elif opp_threat == 3:
-    #             score += 25
-    #         elif opp_threat == 2:
-    #             score += 10
 
     def heuristic(self, game_state, action):
         plr_state = game_state.agents[self.id]
